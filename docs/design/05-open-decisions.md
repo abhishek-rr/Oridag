@@ -1,0 +1,28 @@
+# 05 · Open decisions for the owner
+
+Each item gives options, a recommendation where evidence supports one, and what changes if the owner picks differently. Items marked **⚠ conflicts with settled** raise a settled decision for reconsideration, as the handoff allows.
+
+| ID | Decision | Options | Recommendation | Evidence / why | Impact if different |
+|---|---|---|---|---|---|
+| **D-01** ⚠ | Claude Code route (settled rule: prefer ACP when it works with existing sign-in) | A. Native `claude -p` stream-json. B. `claude-agent-acp`. C. Both, user-selectable | **A** for MVP. B only after written confirmation from Anthropic (contact sales per legal page) | Agent SDK overview: third parties may not "offer claude.ai login or rate limits… including agents built on the Claude Agent SDK" unless previously approved; legal page explicitly allows the end user signing in to the *unmodified Claude Code binary*. [V] 01 §1 | B risks policy enforcement "without prior notice" and moves Claude onto the ACP code path (less code, more policy risk) |
+| D-02 | Codex route | A. codex-acp (pinned). B. `codex exec --json`. C. raw app-server | **A**, with B as a no-approval fallback | exec rejects approvals [V source]; app-server `[experimental]` [V help]; codex-acp co-authored by OpenAI [V registry]. ChatGPT-plan third-party policy [U] | B forbids `trust: ask` for Codex; C means high churn |
+| D-03 | Should Oridag pass its own MCP server into sessions (e.g. `oridag_artifacts.publish`, `oridag.ask_user`)? | A. No: env + files only. B. Yes, an opt-in stdio MCP server | **A** for MVP (Claude approval relay excepted) | [S] harness owns MCP config; files work for every harness | B gives more structured outputs but couples Oridag to MCP inheritance quirks per harness |
+| D-04 | Capacity while awaiting intervention | A. Hold slot. B. Release slot (requires resumeAfterExit). C. Per-step option | **C**, default hold | live session process is resident; release needs a resume capability that is [U] per provider | Default release → more throughput, more resume-failure risk |
+| D-05 | Definition authority | A. YAML files are source of truth (daemon watches). B. Daemon-owned with import/export | **B** | conflict detection, revisions and draft state are simpler; avoids file-watch races | A suits git-centric users; could be added later as "linked file" sync |
+| D-06 | Promotion control | A. Step admission hold. B. Edge pause. C. Gate node | **A** | 02 §5.4 table | B needs edge IDs and runtime state |
+| D-07 | Run pause semantics | A. Freeze dispatch, running attempts continue. B. Also interrupt running attempts | **A** | interrupting loses in-flight work and is not resumable everywhere | B gives a "hard stop" without cancel |
+| D-08 | Trust defaults by origin | A. Trust-all everywhere (user preference). B. Trust-all for manual + schedule, restricted for webhook. C. Ask everywhere | **B** | 04 §3; external triggers are the main injection path | A maximises autonomy and widens the blast radius of a leaked webhook secret |
+| D-09 | Do disabled workflows accept manual runs? | A. Yes with a warning. B. No | **A** | "disable" usually means "stop automation" | B is stricter and clearer |
+| D-10 | Webhook ingress | A. Loopback only (user brings a tunnel). B. Bundled tunnel integration. C. Hosted relay service | **A** for MVP | B/C add an internet-facing service and a separate security review | |
+| D-11 | Future browser UI transport | A. Loopback TCP + token + Origin checks. B. Electron-only | Decide when that feature is scheduled; API is designed for A | | |
+| D-12 | Windows in MVP? | A. macOS + Linux first. B. All three | **A** unless the owner needs Windows | claude-agent-acp and kiro ACP registry binaries are darwin/linux only [V]; Windows service story (Scheduled Task vs service) and Job Objects add work | B adds packaging, service and process-tree work and a test matrix |
+| D-13 | Daemon packaging | A. Separate Node SEA binary. B. Electron binary in `ELECTRON_RUN_AS_NODE` mode. C. System Node | **A** | the daemon must run with no UI and be supervised independently; avoids depending on system Node | B is simpler to ship and ties daemon upgrades to app upgrades |
+| D-14 | Minimum clarification UX | A. Permission allow/deny only. B. + structured form questions (ACP elicitation form). C. + free-text follow-up | **B** for providers that expose it; "Open in terminal" otherwise | codex-acp async questions as form elicitations [V]; claude raw-CLI questions [U] | |
+| D-15 | Session ownership during native handoff | A. Oridag marks the attempt `handed_off` and stops driving it; result recorded manually. B. Oridag keeps the process and the user attaches | **A** | two writers on one session is [U] for every provider | |
+| D-16 | Intervention timeout default | 1h / 24h / none | **24h**, `onInterventionTimeout: fail` | bounded slot holding | |
+| D-17 | Tier-3 harnesses (Gemini enterprise, Antigravity, Copilot…) visible in MVP? | A. Hidden behind experimental flag. B. Not at all | **A** | generic ACP client makes it cheap; registry metadata exists [V] | |
+| D-18 | Distribution licence check for redistributing `codex-acp` (Apache-2.0) and *not* redistributing `claude-agent-acp` (proprietary) | — | Install on demand with consent; do not bundle proprietary adapters | registry licence fields [V] | |
+
+## Decisions needing evidence before approval
+- D-01, D-02: vendor policy confirmation for subscription use by a local orchestration app (Anthropic: legal page contact; OpenAI: auth docs unreachable from research environment).
+- D-04, D-14, D-15: manual scenarios M3, M5, M6, M7 on the owner's machine (01 §6).
