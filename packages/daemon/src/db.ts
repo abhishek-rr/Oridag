@@ -131,6 +131,7 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY(workflow_id, trigger_id)
   );
   `,
+  `ALTER TABLE step_runs ADD COLUMN retry_base INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(file: string): Database {

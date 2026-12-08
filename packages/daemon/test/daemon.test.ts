@@ -121,7 +121,7 @@ describe("runs", () => {
     // Fix the step by changing nothing but retrying: still fails, but the flow works.
     await e.c.post(`/v1/runs/${r.id}/steps/a/retry`);
     done = await runTo(e.c, r.id);
-    expect(done.steps.find((x: any) => x.stepId === "a").attemptCount).toBe(1);
+    expect(done.steps.find((x: any) => x.stepId === "a").attemptCount).toBe(2);
     expect(existsSync(marker)).toBe(false);
   });
 

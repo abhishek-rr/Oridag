@@ -4,7 +4,7 @@ import { cpus, homedir } from "node:os";
 import { join } from "node:path";
 import {
   parseWorkflowYaml, stringifyWorkflow, validateWorkflow, hasErrors, contentHash, resolveStep, validateInputs,
-  renderTemplate, newId, type WorkflowDef, type ResolvedStep, type GlobalDefaults, type ManualTrigger, type Diagnostic,
+  renderTemplate, newId, parseDuration, type WorkflowDef, type ResolvedStep, type GlobalDefaults, type ManualTrigger, type Diagnostic,
   type HarnessId,
 } from "@oridag/schema";
 import { q, tx, type Database } from "./db.js";
@@ -52,7 +52,7 @@ interface RunRow {
 }
 interface StepRow {
   id: string; run_id: string; step_id: string; status: StepStatus; held: number; attempt_count: number; ready_at: number | null;
-  next_retry_at: number | null; error: string | null; error_code: string | null; harness: HarnessId; session_ref: string | null;
+  next_retry_at: number | null; retry_base: number; error: string | null; error_code: string | null; harness: HarnessId; session_ref: string | null;
   outputs_json: string | null; started_at: number | null; ended_at: number | null;
 }
 
@@ -103,6 +103,13 @@ export class Engine {
     const s = { ...this.settings(), ...patch };
     if (!Number.isInteger(s.maxConcurrent) || s.maxConcurrent < 1 || s.maxConcurrent > 64) throw invalid("maxConcurrent must be 1–64");
     if (!Number.isInteger(s.perHarness) || s.perHarness < 1 || s.perHarness > 64) throw invalid("perHarness must be 1–64");
+    for (const k of ["timeout", "idleTimeout", "interventionTimeout"] as const) {
+      const v = s.defaults[k];
+      if (v !== undefined && (typeof v !== "string" || !parseDuration(v) || parseDuration(v)! <= 0)) throw invalid(`${k} must be a duration like 30s, 45m or 2h`);
+    }
+    if (s.defaults.harness !== undefined && !["claude-code", "codex", "kiro", "fake"].includes(s.defaults.harness)) throw invalid("unknown default harness");
+    if (s.harnessPaths && typeof s.harnessPaths !== "object") throw invalid("harnessPaths must be an object");
+    for (const [k, v] of Object.entries(s.harnessPaths ?? {})) if (v !== undefined && (typeof v !== "string" || (v && !v.startsWith("/")))) throw invalid(`path for ${k} must be absolute`);
     if (s.defaults.workingDirectory) {
       const w = s.defaults.workingDirectory;
       if (!w.startsWith("/") || w === "/" || w.replace(/\/+$/, "") === this.homeDir) throw invalid("default working directory must be an absolute project folder");
@@ -410,7 +417,7 @@ export class Engine {
       for (const d of [stepId, ...down]) {
         const sr = this.step_(runId, d);
         if (d !== stepId && !["blocked", "canceled", "failed_inputs", "interrupted"].includes(sr.status)) continue;
-        this.setStep(sr, { status: "waiting_deps", error: null, error_code: null, next_retry_at: null, ended_at: null, ...(d === stepId ? { attempt_count: 0 } : {}) });
+        this.setStep(sr, { status: "waiting_deps", error: null, error_code: null, next_retry_at: null, ended_at: null, ...(d === stepId ? { retry_base: sr.attempt_count } : {}) });
       }
       if (r.status !== "running") this.setRun(runId, { status: "running", ended_at: null, error: null });
     });
@@ -749,8 +756,9 @@ export class Engine {
         this.setStep(sr, { status: rs.idempotent ? "ready" : "interrupted", error: result.error, error_code: "interrupted", ready_at: now });
       } else {
         const retryable = !["permission_denied", "harness_missing", "auth_required"].includes(result.errorCode ?? "");
-        if (retryable && n <= rs.retry.max) {
-          const delay = Math.min(rs.retry.maxMs, rs.retry.initialMs * Math.pow(rs.retry.factor, n - 1));
+        const k = n - sr.retry_base;
+        if (retryable && k <= rs.retry.max) {
+          const delay = Math.min(rs.retry.maxMs, rs.retry.initialMs * Math.pow(rs.retry.factor, k - 1));
           this.setStep(sr, { status: "retry_wait", next_retry_at: now + delay, error: result.error, error_code: result.errorCode });
         } else {
           this.setStep(sr, { status: "failed", error: result.error, error_code: result.errorCode, ended_at: now });
