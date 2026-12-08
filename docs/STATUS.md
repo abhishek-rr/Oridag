@@ -41,7 +41,7 @@ S4, recovery, safe mode and service files:
 
 ## How it was checked
 
-- **Automated tests** (`pnpm test`): 102 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
+- **Automated tests** (`pnpm test`): 103 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
   - DAG order and fan-in.
   - Dedupe on request ID.
   - Retries, timeouts, cancel and pause.

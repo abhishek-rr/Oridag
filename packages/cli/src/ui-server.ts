@@ -55,6 +55,8 @@ function proxy(socket: string, req: IncomingMessage, res: ServerResponse) {
     u.pipe(res);
   });
   up.on("error", (e) => { if (process.env.ORIDAG_DEBUG) console.error("proxy", e); if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } })); });
+  // A large body still being written when the daemon answers would otherwise raise an uncaught EPIPE.
+  up.on("socket", (s) => s.on("error", () => {}));
   res.on("close", () => { if (!res.writableEnded) up.destroy(); });
   req.pipe(up);
 }

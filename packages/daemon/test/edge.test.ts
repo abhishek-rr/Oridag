@@ -163,3 +163,20 @@ describe("hardening", () => {
     expect(done.steps[0].errorCode).toBe("missing_output");
   });
 });
+
+describe("client robustness", () => {
+  let e2: Env;
+  beforeEach(async () => { e2 = await env(); });
+  afterEach(async () => { await e2.close(); });
+  it("a refused oversized body never surfaces as an uncaught EPIPE", async () => {
+    const uncaught: unknown[] = [];
+    const h = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", h);
+    try {
+      for (let i = 0; i < 5; i++)
+        await expect(e2.c.post("/v1/workflows", { yaml: "x".repeat(12 * 1024 * 1024) })).rejects.toMatchObject({ status: expect.any(Number) });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(uncaught).toEqual([]);
+    } finally { process.off("uncaughtException", h); }
+  });
+});
