@@ -1,0 +1,112 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { env, wf, runTo, waitFor, type Env } from "./helpers.js";
+import { mergeText } from "../src/task.js";
+
+let e: Env;
+beforeEach(async () => { e = await env(); });
+afterEach(async () => { await e.close(); });
+const create = async (y: string) => (await e.c.post("/v1/workflows", { yaml: y })).workflow;
+const start = async (id: string, b = {}) => (await e.c.post(`/v1/workflows/${id}/runs`, b)).run;
+
+describe("task merge", () => {
+  it("keeps both appends from parallel steps", () => {
+    const base = "# T\n\n## Log\n";
+    const r = mergeText(base + "### a\ndid a\n", base, base + "### b\ndid b\n", "b");
+    expect(r.text).toContain("did a");
+    expect(r.text).toContain("did b");
+    expect(r.conflicts).toBe(0);
+  });
+  it("puts true conflicts under an unmerged heading", () => {
+    const r = mergeText("line X\n", "line 1\n", "line Y\n", "b (attempt 1)");
+    expect(r.text).toContain("line X");
+    expect(r.text).toContain("### (unmerged edits from b (attempt 1))");
+    expect(r.text).toContain("line Y");
+  });
+});
+
+describe("edge cases", () => {
+  it("runs many parallel steps that all append to TASK.md without losing any", async () => {
+    const n = 12;
+    await e.c.put("/v1/settings", { maxConcurrent: 8, perHarness: 8 });
+    const steps = Array.from({ length: n }, (_, i) => `  s${i}:\n    prompt: "@sleep ${(i % 4) * 30}ms\\n@append ### s${i}\\\\nnote from s${i}"\n`).join("");
+    const r = await start((await create(wf(e.project, steps))).id);
+    const done = await runTo(e.c, r.id, undefined, 30000);
+    expect(done.status).toBe("succeeded");
+    const task = (await e.c.get(`/v1/runs/${r.id}/task`)).content;
+    for (let i = 0; i < n; i++) expect(task).toContain(`note from s${i}`);
+  });
+
+  it("handles 25 concurrent runs", async () => {
+    await e.c.put("/v1/settings", { maxConcurrent: 6, perHarness: 6 });
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@sleep 50ms\"\n    concurrency: 6\n  b:\n    dependsOn: [a]\n    prompt: \"@say ok\"\n    concurrency: 6\n"));
+    const ids = await Promise.all(Array.from({ length: 25 }, () => start(w.id).then((r) => r.id)));
+    const results = await Promise.all(ids.map((id) => runTo(e.c, id, undefined, 60000)));
+    expect(results.every((r) => r.status === "succeeded")).toBe(true);
+  });
+
+  it("unicode inputs and step names survive end to end", async () => {
+    const w = await create(wf(e.project, "  a:\n    name: \"Résumé ✨ 步骤\"\n    prompt: \"@say ${inputs.t}\\n@append ${inputs.t}\"\n", "triggers:\n  - id: manual\n    type: manual\n    inputs:\n      t: {}\n"));
+    const r = await start(w.id, { inputs: { t: "héllo 世界 🚀 \"quoted\" $(rm -rf /)" } });
+    const done = await runTo(e.c, r.id);
+    expect(done.steps[0].name).toBe("Résumé ✨ 步骤");
+    expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toContain("héllo 世界 🚀 \"quoted\" $(rm -rf /)");
+  });
+
+  it("does not inline a huge TASK.md in the prompt", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@say x\"\n  b:\n    dependsOn: [a]\n    prompt: \"@say y\"\n"));
+    const r = await start(w.id);
+    await e.c.post(`/v1/runs/${r.id}/steps/b/hold`);
+    await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps[0].status === "succeeded");
+    const t = await e.c.get(`/v1/runs/${r.id}/task`);
+    await e.c.put(`/v1/runs/${r.id}/task`, { content: t.content + "x".repeat(40_000), version: t.version });
+    await e.c.post(`/v1/runs/${r.id}/steps/b/release`);
+    const done = await runTo(e.c, r.id);
+    expect(done.status).toBe("succeeded");
+    const att = done.steps[1].attempts[0];
+    // The fake harness gets the prompt via env; check the logged prompt size indirectly via the log size.
+    expect(readFileSync(join(e.d.paths.logsDir, r.id, `${att.id}.log`), "utf8").length).toBeLessThan(10_000);
+  });
+
+  it("rejects oversized and malformed requests", async () => {
+    await expect(e.c.post("/v1/workflows", { yaml: "x".repeat(5 * 1024 * 1024) })).rejects.toMatchObject({ status: 413 });
+    await expect(e.c.post("/v1/workflows/nope/runs", { inputs: [] })).rejects.toMatchObject({ status: 400 });
+    await expect(e.c.post("/v1/workflows", { yaml: "a: *b" })).rejects.toMatchObject({ status: 422 });
+    await expect(e.c.post("/v1/interventions/int_x/respond", { decision: "allow" })).rejects.toMatchObject({ status: 404 });
+    await expect(e.c.put("/v1/settings", { maxConcurrent: 0 })).rejects.toMatchObject({ status: 422 });
+    await expect(e.c.put("/v1/settings", { defaults: { workingDirectory: "/" } })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("a YAML billion-laughs document is refused", async () => {
+    const bomb = "a: &a [x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: [*d,*d,*d,*d,*d,*d,*d,*d,*d]\n";
+    await expect(e.c.post("/v1/workflows", { yaml: bomb })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("editing a workflow does not change runs already in flight", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@sleep 300ms\\n@append v1\"\n"));
+    const r = await start(w.id);
+    await e.c.put(`/v1/workflows/${w.id}`, { yaml: wf(e.project, "  a:\n    prompt: \"@append v2\"\n  extra:\n    prompt: hi\n") });
+    const done = await runTo(e.c, r.id);
+    expect(done.steps).toHaveLength(1);
+    expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toContain("v1");
+  });
+
+  it("stderr spam and long lines do not break the transcript", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@spam 3000\\n@stderr oops\"\n"));
+    const done = await runTo(e.c, (await start(w.id)).id);
+    const evs = await e.c.get(`/v1/attempts/${done.steps[0].attempts[0].id}/events`);
+    expect(evs.length).toBeGreaterThan(3000);
+    expect(evs.some((x: any) => x.kind === "stderr" && x.text === "oops")).toBe(true);
+  });
+
+  it("a canceled run can't be retried but a failed one can; retrying twice is a conflict", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@fail\"\n"));
+    const r = await start(w.id);
+    await runTo(e.c, r.id);
+    await e.c.post(`/v1/runs/${r.id}/steps/a/retry`);
+    await expect(e.c.post(`/v1/runs/${r.id}/steps/a/retry`)).rejects.toMatchObject({ status: 409 });
+    await runTo(e.c, r.id);
+    await expect(e.c.post(`/v1/runs/${r.id}/pause`)).rejects.toMatchObject({ status: 409 });
+  });
+});

@@ -26,7 +26,7 @@ function readBody(req: IncomingMessage): Promise<unknown> {
     let size = 0;
     req.on("data", (c: Buffer) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(new ApiError(413, "too_large", "request body too large")); req.destroy(); return; }
+      if (size > MAX_BODY) { reject(new ApiError(413, "too_large", "request body too large")); req.removeAllListeners("data"); req.resume(); return; }
       chunks.push(c);
     });
     req.on("end", () => {

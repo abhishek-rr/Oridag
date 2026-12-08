@@ -12,6 +12,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dur = (s) => { const m = /^(\d+)(ms|s|m)?$/.exec(s ?? ""); if (!m) return 0; const n = +m[1]; return m[2] === "m" ? n * 60000 : m[2] === "s" ? n * 1000 : n; };
 
+const exit = (code) => process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
 const answers = new Map();
 const waiters = new Map();
 createInterface({ input: process.stdin }).on("line", (l) => {
@@ -42,7 +43,7 @@ for (const line of lines) {
     }
     case "ask": {
       const a = await ask("approval", arg || "Run a command?");
-      if (a.decision !== "allow") { out({ type: "message", text: "permission denied" }); process.exit(3); }
+      if (a.decision !== "allow") { out({ type: "message", text: "permission denied" }); await new Promise(() => exit(3)); }
       out({ type: "message", text: "approved" });
       break;
     }
@@ -51,8 +52,8 @@ for (const line of lines) {
       appendFileSync(join(taskDir, "TASK.md"), `Answer: ${a.text ?? ""}\n`);
       break;
     }
-    case "fail": out({ type: "message", text: "failing" }); process.exit(Number(arg) || 1);
-    case "failuntil": if (attempt < Number(arg)) { out({ type: "message", text: `attempt ${attempt} failing` }); process.exit(1); } break;
+    case "fail": out({ type: "message", text: "failing" }); await new Promise(() => exit(Number(arg) || 1));
+    case "failuntil": if (attempt < Number(arg)) { out({ type: "message", text: `attempt ${attempt} failing` }); await new Promise(() => exit(1)); } break;
     case "crash": process.kill(process.pid, "SIGKILL"); break;
     case "hang": await new Promise(() => {}); break;
     case "env": out({ type: "message", text: `${arg}=${process.env[arg] ?? ""}` }); break;
@@ -61,4 +62,4 @@ for (const line of lines) {
   }
 }
 out({ type: "result", ok: true });
-process.exit(0);
+exit(0);
