@@ -20,6 +20,8 @@ export function claudeArgs(ctx: Pick<AdapterContext, "model" | "taskDir" | "trus
     "--mcp-config", mcpConfig,
     "--add-dir", ctx.taskDir,
   ];
+  // With trust: ask, still let the agent read and write its own task folder without prompting.
+  if (ctx.trust === "ask") args.push("--allowedTools", ...["Read", "Edit", "Write"].map((t) => `${t}(/${ctx.taskDir}/**)`));
   if (ctx.model) args.push("--model", ctx.model);
   return args;
 }

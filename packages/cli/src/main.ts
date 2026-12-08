@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, existsSync, openSync } from "node:fs";
+import { readFileSync, existsSync, openSync, mkdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,6 +129,7 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
         try { const h = await client.get("/v1/health"); print(`oridagd already running (pid ${h.pid})`, h); return 0; } catch { /* start it */ }
         const main = fileURLToPath(new URL("../../daemon/dist/main.js", import.meta.url));
         if (!existsSync(main)) throw new Exit(EXIT.error, `daemon entry not found at ${main}; run pnpm build`);
+        mkdirSync(paths.logsDir, { recursive: true, mode: 0o700 });
         const log = openSync(join(paths.logsDir, "daemon.log"), "a", 0o600);
         const child = spawn(process.execPath, [main, "--data-dir", paths.dataDir, ...(args.flags.socket ? ["--socket", socket] : [])], { detached: true, stdio: ["ignore", log, log] });
         child.unref();
