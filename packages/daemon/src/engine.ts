@@ -807,11 +807,16 @@ export class Engine {
       lost++;
       tx(this.db, () => {
         q.run(this.db, "UPDATE attempts SET status='lost', error='Oridag restarted while this attempt was running', error_code='lost', ended_at=? WHERE id=?", Date.now(), at.id);
-        this.tasks.discardAttempt(at.run_id, at.id);
         const sr = q.get<StepRow & { revision_id: string; run_status: string }>(this.db,
           "SELECT s.*, r.revision_id, r.status run_status FROM step_runs s JOIN runs r ON r.id=s.run_id WHERE s.id=?", at.step_run_id);
-        if (!sr) return;
+        if (!sr) { this.tasks.discardAttempt(at.run_id, at.id); return; }
         const def = this.def(sr.revision_id);
+        // Keep what the lost attempt wrote, marked as unfinished.
+        try {
+          const n = q.get<{ n: number }>(this.db, "SELECT n FROM attempts WHERE id=?", at.id)?.n ?? 0;
+          const m = this.tasks.mergeAttempt(at.run_id, at.id, `${def.steps[sr.step_id]?.name ?? sr.step_id} (attempt ${n})`, false);
+          if (m.version) this.events.emitEvent("task.updated", { runId: at.run_id, version: m.version, by: sr.step_id }, at.run_id);
+        } catch { this.tasks.discardAttempt(at.run_id, at.id); }
         const idempotent = !!def.steps[sr.step_id]?.idempotent;
         if (sr.run_status === "canceling") this.setStep(sr, { status: "canceled", ended_at: Date.now() });
         else if (ACTIVE_STEP.includes(sr.status)) {

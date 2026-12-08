@@ -361,10 +361,11 @@ describe("events", () => {
 
 describe("recovery", () => {
   it("marks running steps interrupted after a crash, and resume retries them", async () => {
-    const w = await create(wf(e.project, "  a:\n    prompt: \"@hang\"\n  b:\n    prompt: \"@sleep 5s\"\n    idempotent: true\n"));
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@append partial from a\\n@hang\"\n  b:\n    prompt: \"@sleep 5s\"\n    idempotent: true\n"));
     const r = await start(w.id);
     await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps.every((s: any) => s.status === "running"));
     await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps.every((s: any) => s.attempts[0]?.status === "running"));
+    await new Promise((res) => setTimeout(res, 400));
     const pids = (e.d.db.prepare("SELECT pid FROM attempts").all() as { pid: number }[]).map((x) => x.pid);
     // Simulate a crash: drop the daemon without stopping attempts.
     (e.d.engine as unknown as { stopped: boolean }).stopped = true;
@@ -382,6 +383,7 @@ describe("recovery", () => {
     await waitFor(() => pids.every((p) => { try { process.kill(p, 0); return false; } catch { return true; } }), 8000, "children killed");
     const st = await waitFor(async () => { const x = await e.c.get(`/v1/runs/${r.id}`); return x.steps[0].status === "interrupted" ? x : undefined; });
     expect(st.steps[1].status).toMatch(/ready|running/);
+    expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toMatch(/\[!WARNING\][\s\S]*> partial from a/);
     // b is idempotent and restarts on its own; a waits for the user.
     await e.c.post(`/v1/runs/${r.id}/cancel`);
     await runTo(e.c, r.id);
