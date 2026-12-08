@@ -1,0 +1,8 @@
+{
+  "name": "@oridag/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": { "oridag": "dist/main.js" },
+  "scripts": { "build": "tsc -p tsconfig.json && chmod +x dist/main.js", "typecheck": "tsc -p tsconfig.json --noEmit" },
+  "dependencies": { "@oridag/schema": "workspace:*", "@oridag/daemon": "workspace:*" }
+}

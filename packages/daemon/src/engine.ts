@@ -28,7 +28,7 @@ export interface Settings {
   maxConcurrent: number;
   perHarness: number;
   defaults: Partial<GlobalDefaults>;
-  harnessPaths: Partial<Record<HarnessId, string>>;
+  harnessPaths: Partial<Record<HarnessId | "codex-acp", string>>;
   logRetentionDays: number;
 }
 

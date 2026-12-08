@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+// Stand-in ACP agent (like codex-acp) speaking JSON-RPC over stdio.
+import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+let next = 1000; const waits = new Map();
+const request = (method, params) => new Promise((r) => { const id = next++; waits.set(id, r); send({ jsonrpc: "2.0", id, method, params }); });
+const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
+let canceled = false;
+createInterface({ input: process.stdin }).on("line", async (l) => {
+  const m = JSON.parse(l);
+  if (m.id !== undefined && !m.method) { waits.get(m.id)?.(m.result); return; }
+  if (m.method === "session/cancel") { canceled = true; return; }
+  if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  else if (m.method === "session/new") {
+    if (process.env.FAKE_ACP_AUTH) send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
+    else send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "thread-123" } });
+  }
+  else if (m.method === "session/prompt") {
+    const text = m.params.prompt[0].text;
+    const sid = m.params.sessionId;
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `mode=${process.env.INITIAL_AGENT_MODE ?? "default"} codex=${process.env.CODEX_PATH ? "set" : "unset"}\n\n` } });
+    update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run npm test", kind: "execute", status: "pending" });
+    let stop = "end_turn";
+    if (text.includes("NEEDS_APPROVAL")) {
+      const r = await request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t1", title: "Run npm test" },
+        options: [{ optionId: "a1", name: "Allow once", kind: "allow_once" }, { optionId: "r1", name: "Reject", kind: "reject_once" }] });
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `outcome=${r.outcome.optionId ?? r.outcome.outcome}` } });
+      if (r.outcome.optionId === "r1") stop = "refusal";
+    }
+    if (text.includes("HANG")) await new Promise((r) => { const t = setInterval(() => { if (canceled) { clearInterval(t); r(); } }, 20); });
+    if (canceled) stop = "cancelled";
+    const td = process.env.ORIDAG_TASK_DIR;
+    if (td) appendFileSync(`${td}/TASK.md`, "### codex step\ncodex was here\n");
+    send({ jsonrpc: "2.0", id: m.id, result: { stopReason: stop } });
+  } else if (m.id !== undefined) send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "nope" } });
+});

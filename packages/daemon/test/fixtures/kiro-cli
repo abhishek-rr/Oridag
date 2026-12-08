@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+// Stand-in for `kiro-cli chat --no-interactive --trust-all-tools "<prompt>"`.
+import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("kiro-cli 1.2.3"); process.exit(0); }
+const prompt = args[args.length - 1];
+if (!args.includes("--trust-all-tools") || !args.includes("--no-interactive")) { console.error("missing flags"); process.exit(2); }
+const dir = join(process.env.HOME, ".kiro", "sessions", "cli");
+mkdirSync(dir, { recursive: true });
+const id = `kiro-${Date.now()}`;
+writeFileSync(join(dir, `${id}.json`), "{}");
+console.log("\x1b[32m> working\x1b[0m");
+if (prompt.includes("NOT_LOGGED_IN")) { console.error("You are not logged in, please run kiro-cli login"); process.exit(1); }
+appendFileSync(join(process.env.ORIDAG_TASK_DIR, "TASK.md"), "### kiro step\nkiro was here\n");
+console.log("done");

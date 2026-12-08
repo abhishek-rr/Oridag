@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+// Stand-in for `claude -p ... --output-format stream-json`. Exercises the MCP approval relay.
+import { spawn } from "node:child_process";
+import { readFileSync, appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("9.9.9 (Claude Code)"); process.exit(0); }
+const get = (f) => args[args.indexOf(f) + 1];
+const sessionId = get("--session-id");
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+let prompt = "";
+process.stdin.on("data", (d) => (prompt += d));
+await new Promise((r) => process.stdin.on("end", r));
+out({ type: "system", subtype: "init", session_id: sessionId, model: "test-model", permissionMode: get("--permission-mode") });
+if (prompt.includes("NOT_LOGGED_IN")) { out({ type: "result", subtype: "success", is_error: true, result: "Invalid API key · Please run /login" }); process.exit(1); }
+let decision = "none";
+if (prompt.includes("NEEDS_APPROVAL")) {
+  const cfg = JSON.parse(readFileSync(get("--mcp-config"), "utf8")).mcpServers.oridag;
+  const mcp = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: ["pipe", "pipe", "inherit"] });
+  const rl = createInterface({ input: mcp.stdout });
+  const pending = new Map();
+  rl.on("line", (l) => { const m = JSON.parse(l); pending.get(m.id)?.(m); });
+  const call = (id, method, params) => new Promise((res) => { pending.set(id, res); mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+  await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+  const tools = await call(2, "tools/list", {});
+  if (tools.result.tools[0].name !== "approve") process.exit(9);
+  const r = await call(3, "tools/call", { name: "approve", arguments: { tool_name: "Bash", input: { command: "rm -rf dist" } } });
+  decision = JSON.parse(r.result.content[0].text).behavior;
+  mcp.kill();
+}
+out({ type: "assistant", message: { content: [{ type: "text", text: `decision=${decision}` }, { type: "tool_use", name: "Edit", input: { file_path: "src/x.ts" } }] } });
+const taskDir = get("--add-dir");
+appendFileSync(`${taskDir}/TASK.md`, `### claude step\nmode=${get("--permission-mode")} decision=${decision}\n`);
+if (decision === "deny") { out({ type: "result", subtype: "success", is_error: true, result: "user denied" }); process.exit(1); }
+out({ type: "result", subtype: "success", is_error: false, result: "done", session_id: sessionId });
