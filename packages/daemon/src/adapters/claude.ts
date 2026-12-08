@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
-import { execVersion, spawnHarness, which } from "./proc.js";
+import { execVersion, selfNodeEnv, spawnHarness, which } from "./proc.js";
 
 const RELAY = fileURLToPath(new URL("./approval-relay.mjs", import.meta.url));
 const AUTH_RE = /(invalid api key|please run \/login|not logged in|authentication_error|oauth token (has )?expired|credit balance is too low)/i;
@@ -76,7 +76,7 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
       });
       await new Promise<void>((r) => relay!.listen(sock, () => r()));
       const mcpConfig = join(dir, "mcp.json");
-      writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { oridag: { command: process.execPath, args: [RELAY], env: { ORIDAG_RELAY_SOCKET: sock } } } }));
+      writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { oridag: { command: process.execPath, args: [RELAY], env: { ...selfNodeEnv(), ORIDAG_RELAY_SOCKET: sock } } } }));
 
       let result: { is_error?: boolean; subtype?: string; result?: string } | undefined;
       let authProblem = false;

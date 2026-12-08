@@ -4,7 +4,16 @@
   "private": true,
   "description": "Oridag desktop app (Electron shell around the web UI)",
   "main": "main.cjs",
-  "scripts": { "start": "electron ." },
-  "dependencies": { "@oridag/daemon": "workspace:*", "@oridag/ui": "workspace:*" },
-  "devDependencies": { "electron": "^39.0.0" }
+  "scripts": {
+    "start": "electron .",
+    "stage": "node scripts/stage.mjs",
+    "dist": "node scripts/stage.mjs && electron-builder --config electron-builder.yml --publish never"
+  },
+  "devDependencies": {
+    "@oridag/daemon": "workspace:*",
+    "@oridag/ui": "workspace:*",
+    "electron": "^39.0.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.25.12"
+  }
 }

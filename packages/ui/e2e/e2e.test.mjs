@@ -15,6 +15,7 @@ try { ({ chromium } = require("playwright")); } catch { ({ chromium } = require(
 
 let d, ui, browser, page, dir, project;
 const errors = [];
+const dialogs = [];
 before(async () => {
   process.env.ORIDAG_SHOW_FAKE = "1";
   dir = mkdtempSync(join(tmpdir(), "oe-"));
@@ -25,7 +26,7 @@ before(async () => {
   page = await (await browser.newContext({ viewport: { width: 1360, height: 860 } })).newPage();
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
-  page.on("dialog", (dlg) => dlg.accept());
+  page.on("dialog", (dlg) => { dialogs.push(dlg.message()); void dlg.accept(); });
   await page.goto(ui.url);
 });
 after(async () => { await browser?.close(); await ui?.close(); await d?.stop(); rmSync(dir, { recursive: true, force: true }); });
@@ -169,6 +170,11 @@ test("a default folder in Settings means no folder prompt", async () => {
   await page.waitForSelector("[data-testid=start-node]");
   await page.waitForTimeout(400);
   assert.equal(await page.locator("[data-testid=folder-banner]").count(), 0);
+  // Leaving an untouched new workflow doesn't ask about unsaved changes.
+  const before = dialogs.length;
+  await page.click("a.nav:has-text('Runs')");
+  await page.waitForSelector(".page-head h1:has-text('Runs')");
+  assert.equal(dialogs.length, before);
   d.engine.updateSettings({ defaults: { ...d.engine.settings().defaults, workingDirectory: undefined } });
   await page.click("a.nav:has-text('Workflows')");
 });

@@ -134,3 +134,15 @@ describe("kiro adapter", () => {
     await expect(make("kiro", "x", "    trust: ask\n")).rejects.toMatchObject({ status: 422 });
   });
 });
+
+describe("harness environment", () => {
+  it("puts the harness's own folder first on PATH and never passes ELECTRON_RUN_AS_NODE on", async () => {
+    const { harnessPath, selfNodeEnv } = await import("../src/adapters/proc.js");
+    const p = harnessPath("/opt/nvm/versions/node/v22/bin/claude").split(":");
+    expect(p[0]).toBe("/opt/nvm/versions/node/v22/bin");
+    expect(p).toContain("/opt/homebrew/bin");
+    expect(new Set(p).size).toBe(p.length);
+    // Plain Node: no flag. (Under Electron the daemon adds it only for its own helper scripts.)
+    expect(selfNodeEnv()).toEqual({});
+  });
+});

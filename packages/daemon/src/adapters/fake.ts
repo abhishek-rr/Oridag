@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
-import { spawnHarness } from "./proc.js";
+import { selfNodeEnv, spawnHarness } from "./proc.js";
 
 const SCRIPT = fileURLToPath(new URL("./fake-harness.mjs", import.meta.url));
 
@@ -18,7 +18,7 @@ export const fakeAdapter: Adapter = {
       bin: process.execPath,
       args: [SCRIPT],
       cwd: ctx.cwd,
-      env: { ...ctx.env, ORIDAG_FAKE_PROMPT: ctx.prompt },
+      env: { ...ctx.env, ...selfNodeEnv(), ORIDAG_FAKE_PROMPT: ctx.prompt },
       logFile: ctx.logFile,
       onStdoutLine: async (l) => {
         let m: { type: string; [k: string]: unknown };

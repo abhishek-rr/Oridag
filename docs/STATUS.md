@@ -14,8 +14,10 @@ This page records what was built against [DESIGN.md](design/DESIGN.md) and [IMPL
 | S3 | DAG scheduler and Task | Done; details below |
 | S4 | Recovery, safe mode and service files | Done; details below |
 | S5 | Interventions: approvals and questions, timeouts (`fail` / `cancel`), orphaning on restart, cancel while waiting | Done |
-| S6 | UI: runs list, live DAG canvas, inspector (Transcript, Overview, Task with versions and edit, Artifacts), approval banners, Inbox, Settings (harness detection, defaults, limits, CLI paths, schedules, safe mode), YAML editor with live validation and graph preview, run dialog with typed inputs; light and dark | Done |
-| S7 | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API (including SSE); starts the daemon if needed; closing the window leaves runs going | Done |
+| S6 | UI: runs list, live DAG canvas, inspector (Transcript, Overview, Task with versions and edit, Artifacts), approval banners, Inbox, Settings (harness detection, defaults, limits, CLI paths, schedules, safe mode), run dialog with typed inputs; light and dark | Done |
+| S7 (editor) | Canvas editor: add, connect (drag) and delete steps; undo/redo and shortcuts; a settings pane per step, for the Start node (inputs, schedules) and for the workflow; inherited values shown; problems on fields and nodes; conflict dialog on save; duplicate; YAML only via export/import | Done |
+| S7 (shell) | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API (including SSE); starts the daemon if needed, with the login shell's PATH; native folder picker; closing the window leaves runs going | Done |
+| — | Packaging: electron-builder (dmg and zip for macOS arm64/x64; AppImage and deb for Linux x64/arm64), daemon bundled into one file; GitHub Actions for CI (Linux, macOS) and tagged releases | Done; see below |
 | S8 | `oridag` CLI: every command in the README, `--json`, documented exit codes; `oridag ui` local server (token cookie, Host and Origin checks) | Done |
 | S9 | Schedules: cron with IANA timezone (croner), misfire `skip` / `run_once`, overlap `allow` / `skip_if_running` / `queue`; new scheduled workflows start disabled | Done |
 
@@ -39,7 +41,7 @@ S4, recovery, safe mode and service files:
 
 ## How it was checked
 
-- **Automated tests** (`pnpm test`): 94 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
+- **Automated tests** (`pnpm test`): 102 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
   - DAG order and fan-in.
   - Dedupe on request ID.
   - Retries, timeouts, cancel and pause.
@@ -57,7 +59,9 @@ S4, recovery, safe mode and service files:
   - Kiro: text output and the sessions folder.
 - **UI end-to-end** (`pnpm test:e2e`): headless Chromium against the built UI.
   - Empty states.
-  - Creating a workflow with live validation.
+  - Building a workflow on the canvas: the side pane forms, Start inputs, workflow settings, the problems list, loop prevention, undo and redo, deleting a connection.
+  - No folder warning on a new workflow, and no "unsaved changes" prompt when nothing changed.
+  - Export and import of YAML, including an import with errors.
   - Running it with inputs and approving from the banner.
   - Reading the Task and artifacts; editing the Task.
   - Retrying a failed step.
@@ -71,6 +75,8 @@ S4, recovery, safe mode and service files:
   - The idempotent step re-ran.
   - The other step waited for Resume.
 - **Electron**: launched under Xvfb. It started the daemon, rendered the UI, held a live event stream, and the daemon kept running after the app quit.
+- **Packaged Linux build**: built the AppImage and .deb here. The archive holds only the main process, preload, bundled daemon and UI (12 entries). Launched the packaged binary under Xvfb: it started the daemon from `app.asar.unpacked` under Electron's Node, rendered the UI, and exposed the folder picker. The bundled daemon also ran a two-step workflow with an approval under both Node and the Electron binary.
+- **Lockfile age**: every package version in `pnpm-lock.yaml` is more than 3 days old; `pnpm-workspace.yaml` sets `minimumReleaseAge` so it stays that way.
 
 ## Not verified, and known gaps
 
@@ -87,6 +93,6 @@ S4, recovery, safe mode and service files:
   - G2: a peer-uid check on the socket. Protection relies on 0700/0600 permissions.
   - F1: version-range gating of harness CLIs. Detection shows the version but does not refuse any.
   - E4: performance targets with 10k runs. Keyset paging exists but was not benchmarked.
-- **Electron packaging.** There is no signed or notarized build and no installer. Run it with `pnpm desktop`.
-- **Workflow editor.** It is YAML-first, with a live graph whose nodes can be dragged. There is no form-based step editor yet.
+- **macOS packages.** The .dmg is built only on the macOS runner in GitHub Actions, and has not been opened on a Mac yet. It is ad-hoc signed until the signing secrets are added; then it is signed and notarized.
+- **Native folder picker.** Wired through the preload and checked to be exposed; the dialog itself wasn't clicked through (no desktop session here).
 - **Test harness quirk.** In the Electron test, Playwright waits on a pipe that the detached daemon inherits. The app itself quits normally.

@@ -15,6 +15,7 @@
     "typecheck": "pnpm -r --filter ./packages/** run typecheck",
     "oridag": "node packages/cli/dist/main.js",
     "desktop": "pnpm --filter @oridag/desktop start",
+    "dist": "pnpm build && pnpm --filter @oridag/desktop dist",
     "dev:ui": "pnpm --filter @oridag/ui dev"
   },
   "devDependencies": {

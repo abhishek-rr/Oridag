@@ -1,3 +1,7 @@
 packages:
   - "packages/*"
   - "apps/*"
+
+# Only install package versions that have been public for at least 3 days (pnpm 10.16+).
+# Fresh releases are where supply-chain compromises land; pnpm 11 enforces 1 day by default.
+minimumReleaseAge: 4320

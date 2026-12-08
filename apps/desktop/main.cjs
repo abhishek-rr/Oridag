@@ -1,7 +1,7 @@
 // Oridag desktop shell. The renderer is sandboxed and talks to the daemon only through the
 // oridag:// protocol, which serves the UI and proxies /v1 to the daemon's Unix socket.
 const { app, BrowserWindow, protocol, shell, Menu, dialog, ipcMain } = require("electron");
-const { spawn } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
 const http = require("node:http");
 const net = require("node:net");
 const fs = require("node:fs");
@@ -13,8 +13,12 @@ const dataDir = process.env.ORIDAG_HOME || (process.platform === "darwin"
   ? path.join(os.homedir(), "Library", "Application Support", "Oridag")
   : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "oridag"));
 const socket = process.env.ORIDAG_SOCKET || path.join(dataDir, "oridagd.sock");
-const uiDist = process.env.ORIDAG_UI_DIST || path.join(__dirname, "node_modules", "@oridag", "ui", "dist");
-const daemonMain = path.join(path.join(__dirname, "node_modules", "@oridag", "daemon"), "dist", "main.js");
+// Packaged builds (see scripts/stage.mjs) carry daemon/ and ui/ next to this file. The daemon is unpacked
+// from the asar archive, because it is run as a separate process. Development runs use the workspace packages.
+const packaged = fs.existsSync(path.join(__dirname, "daemon", "oridagd.mjs"));
+const unpacked = (p) => p.replace(/app\.asar(?=[\\/])/, "app.asar.unpacked");
+const uiDist = process.env.ORIDAG_UI_DIST || (packaged ? path.join(__dirname, "ui") : path.join(__dirname, "node_modules", "@oridag", "ui", "dist"));
+const daemonMain = packaged ? unpacked(path.join(__dirname, "daemon", "oridagd.mjs")) : path.join(__dirname, "node_modules", "@oridag", "daemon", "dist", "main.js");
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 
 protocol.registerSchemesAsPrivileged([{ scheme: "oridag", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: false } }]);
@@ -27,6 +31,23 @@ function probe() {
   });
 }
 
+/**
+ * Apps opened from the Finder, the dock or a desktop launcher get a minimal PATH, without Homebrew, nvm
+ * or ~/.local/bin. Ask the user's login shell for theirs, so the daemon finds `claude`, `codex`, `node`
+ * and `npx` the same way a terminal does.
+ */
+function loginShellPath() {
+  const shell = process.env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash");
+  const mark = "__ORIDAG_PATH__";
+  return new Promise((resolve) => {
+    execFile(shell, ["-ilc", `printf '${mark}%s${mark}' "$PATH"`], { encoding: "utf8", timeout: 5000, env: { ...process.env, ORIDAG_RESOLVING_PATH: "1" } },
+      (err, stdout) => {
+        const m = !err && typeof stdout === "string" ? stdout.match(new RegExp(`${mark}(.*)${mark}`)) : null;
+        resolve(m ? m[1] : null);
+      });
+  });
+}
+
 /** Start the daemon if neither the login service nor a previous launch already did. */
 async function ensureDaemon() {
   if (await probe()) return true;
@@ -34,8 +55,10 @@ async function ensureDaemon() {
   const log = fs.openSync(path.join(dataDir, "logs", "daemon.log"), "a", 0o600);
   const [major, minor] = process.versions.node.split(".").map(Number);
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
+  const shellPath = await loginShellPath();
+  const PATH = [...new Set([...(shellPath || "").split(path.delimiter), ...(process.env.PATH || "").split(path.delimiter)].filter(Boolean))].join(path.delimiter);
   const child = spawn(nodeOk ? process.execPath : "node", [daemonMain, "--data-dir", dataDir], {
-    detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...(nodeOk ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+    detached: true, stdio: ["ignore", log, log], env: { ...process.env, PATH, ...(nodeOk ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
   });
   child.unref();
   for (let i = 0; i < 80; i++) { await new Promise((r) => setTimeout(r, 100)); if (await probe()) return true; }
@@ -81,6 +104,14 @@ async function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("oridag://app/")) e.preventDefault(); });
   win.once("ready-to-show", () => win.show());
+  // The editor blocks unloading while it has unsaved changes; Electron would cancel the close silently.
+  win.webContents.on("will-prevent-unload", (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "question", buttons: ["Leave", "Stay"], defaultId: 1, cancelId: 1,
+      message: "Leave without saving?", detail: "Your changes to this workflow will be lost.",
+    });
+    if (choice === 0) event.preventDefault();
+  });
   await win.loadURL("oridag://app/index.html#/runs");
   return win;
 }

@@ -11,15 +11,27 @@ export interface Spawned {
 }
 
 /** Find an executable on PATH (plus common install dirs a launchd/systemd PATH lacks). */
+function commonBinDirs(): string[] {
+  const home = process.env.HOME ?? "";
+  return [
+    join(home, ".local", "bin"), join(home, ".npm-global", "bin"), join(home, ".bun", "bin"),
+    "/opt/homebrew/bin", "/usr/local/bin", join(home, ".claude", "local"), join(home, ".volta", "bin"),
+  ];
+}
+
+/**
+ * PATH for a harness process: its own folder first (a Node-based CLI installed with nvm sits next to the
+ * `node` it needs), then the inherited PATH, then common install folders that a launchd/systemd service
+ * or an app opened from the Finder doesn't have.
+ */
+export function harnessPath(bin: string): string {
+  const parts = [bin.includes("/") ? dirname(bin) : "", ...(process.env.PATH ?? "").split(delimiter), ...commonBinDirs()];
+  return [...new Set(parts.filter(Boolean))].join(delimiter);
+}
+
 export function which(cmd: string, extraDirs: string[] = []): string | null {
   if (cmd.includes("/")) return existsSync(cmd) ? cmd : null;
-  const home = process.env.HOME ?? "";
-  const dirs = [
-    ...(process.env.PATH ?? "").split(delimiter),
-    ...extraDirs,
-    join(home, ".local", "bin"), join(home, ".npm-global", "bin"), join(home, ".bun", "bin"),
-    "/opt/homebrew/bin", "/usr/local/bin", join(home, ".claude", "local"),
-  ];
+  const dirs = [...(process.env.PATH ?? "").split(delimiter), ...extraDirs, ...commonBinDirs()];
   for (const d of dirs) {
     if (!d) continue;
     const p = join(d, cmd);
@@ -49,7 +61,7 @@ export function spawnHarness(opts: {
   const log = createWriteStream(opts.logFile, { flags: "a" });
   const child = spawn(opts.bin, opts.args, {
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    env: { ...process.env, PATH: harnessPath(opts.bin), ...opts.env },
     detached: true,
     stdio: [opts.stdin ?? "pipe", "pipe", "pipe"],
   });
@@ -105,4 +117,14 @@ export function processStart(pid: number): Promise<string | null> {
 
 export function isAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/**
+ * Environment for running one of our own .mjs helpers with `process.execPath`. Inside the desktop app
+ * that binary is Electron, which acts as Node only when ELECTRON_RUN_AS_NODE is set. The daemon removes
+ * that variable from its own environment at startup (see main.ts), so harnesses and the tools agents
+ * run never inherit it.
+ */
+export function selfNodeEnv(): Record<string, string> {
+  return process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
 }

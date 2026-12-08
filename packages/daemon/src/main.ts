@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import { startDaemon, AlreadyRunningError } from "./daemon.js";
 
+// The desktop app starts the daemon with ELECTRON_RUN_AS_NODE=1. Keep it out of every child process:
+// an agent that runs an Electron-based tool (VS Code's `code`, for instance) must not inherit it.
+delete process.env.ELECTRON_RUN_AS_NODE;
+
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 

@@ -1,0 +1,40 @@
+# Desktop builds. `pnpm build` at the root, then `pnpm --filter @oridag/desktop dist`.
+# scripts/stage.mjs prepares build/app (main, preload, bundled daemon, UI); nothing from node_modules ships.
+appId: dev.oridag.desktop
+productName: Oridag
+copyright: Copyright © 2026 Oridag
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+directories:
+  app: build/app
+  output: release
+  buildResources: resources
+asar: true
+# The daemon runs as its own process (Electron in Node mode), so it lives outside the archive.
+asarUnpack:
+  - daemon/**
+mac:
+  category: public.app-category.developer-tools
+  icon: resources/icon.png
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+dmg:
+  writeUpdateInfo: false
+linux:
+  icon: resources/icon.png
+  category: Development
+  maintainer: Oridag
+  syncDesktopName: true
+  synopsis: Workflows of coding-agent steps on your own machine
+  target:
+    - target: AppImage
+      arch: [x64, arm64]
+    - target: deb
+      arch: [x64, arm64]
+publish: null

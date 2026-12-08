@@ -24,6 +24,17 @@ design ──► implement (Codex) ──► review (Kiro)
 - **Schedules.** Cron triggers run in an IANA timezone. If the machine was off or asleep at the scheduled time, `misfire: skip` drops that run and `misfire: run_once` runs it once afterwards. When a run is still going at the next scheduled time, the overlap policy decides: `allow`, `skip_if_running` or `queue`.
 - **Open in terminal.** Every step records its harness session. Copy `claude --resume …`, `codex resume …` or `kiro-cli chat --resume-id …` to continue that session yourself.
 
+## Install
+
+Download the desktop app from [Releases](https://github.com/abhishek-rr/oridag/releases):
+
+- **macOS**: `Oridag-<version>-mac-arm64.dmg` (Apple silicon) or `-mac-x64.dmg` (Intel). Until releases are signed and notarized, macOS blocks the first launch: open **System Settings › Privacy & Security** and click **Open Anyway**.
+- **Linux**: `Oridag-<version>-linux-x86_64.AppImage` (make it executable, then run it), or the `.deb`.
+
+The app starts the background service the first time it opens. You still need at least one harness CLI, installed and signed in (see Requirements).
+
+To build from source, read on.
+
 ## Requirements
 
 - macOS or Linux, Node.js ≥ 22.13, pnpm.
@@ -52,7 +63,7 @@ pnpm oridag doctor
 
 `oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found.
 
-Then edit `workingDirectory` in an example and run it:
+To try an example from the CLI, set `workingDirectory` in it to one of your projects, then:
 
 ```bash
 pnpm oridag apply -f examples/feature-pipeline.yaml
@@ -90,10 +101,12 @@ pnpm oridag service install
   - **Artifacts**.
 
   Approvals show up as a banner with Allow and Deny buttons.
-- **Workflows → editor.** You edit the workflow as YAML.
-  - Validation runs as you type. Errors are pinned to a line and column and suggest fixes, such as "did you mean 'design'?".
-  - A live graph preview sits beside the YAML; drag nodes to arrange it.
-  - Saving creates a new revision. A save that only moves nodes keeps the current revision. Runs already in progress keep the revision they started with.
+- **Workflows → editor.** A canvas of steps, starting from a **Start** node.
+  - Add steps with **+ Step** (or `N`), connect them by dragging from a step's right edge, and delete with `Delete`. Loops are refused. Undo and redo work as usual.
+  - Click a step to open its settings on the right: name, prompt, which steps it runs after, the files it produces and uses, and agent and limits (harness, model, project folder, permissions, time limits, retries). Blank fields inherit from the workflow or from Settings, and the inherited value is shown.
+  - Click **Start** for run inputs and schedules. **Settings** holds the workflow's name, project folder and defaults.
+  - Problems show on the step and next to the field, and the header lists them. Saving creates a new revision; moving nodes alone doesn't. Runs in progress keep the revision they started with.
+  - YAML is only for moving workflows around: **Export as YAML** in the editor's menu, **Import** on the Workflows page.
 - **Inbox.** Every open approval and question across all runs.
 - **Settings.**
   - Harness detection.
@@ -160,8 +173,9 @@ steps:
 | `packages/schema` | Workflow types, YAML parsing with located diagnostics, validation, canonical hashing, settings resolution |
 | `packages/daemon` | `oridagd`: SQLite (WAL) state, HTTP + SSE API on a 0600 Unix socket, scheduler, Task service, harness adapters, recovery, schedules, service files |
 | `packages/cli` | `oridag` CLI and the local UI server (token cookie, Host and Origin checks, proxy to the socket) |
-| `packages/ui` | React UI: runs, live graph canvas (`@xyflow/react`), inspector, editor, inbox, settings |
-| `apps/desktop` | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API |
+| `packages/ui` | React UI: runs, live graph canvas (`@xyflow/react`), inspector, canvas editor with step settings, inbox, settings |
+| `apps/desktop` | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API, native folder picker; packaging (`electron-builder.yml`, `scripts/stage.mjs`) |
+| `.github/workflows` | CI on Linux and macOS; release builds |
 | `docs/` | Design (v1.0) and the staged implementation plan |
 
 Where your data lives:
@@ -169,6 +183,16 @@ Where your data lives:
 - **Data.** `~/Library/Application Support/Oridag` on macOS, `~/.local/share/oridag` on Linux. Override it with `ORIDAG_HOME`.
 - **Tasks.** `<data>/tasks/<run-id>/TASK.md`.
 - **Transcripts and raw logs.** `<data>/logs/<run-id>/`.
+
+## Building the desktop app
+
+```bash
+pnpm dist
+```
+
+This builds everything, bundles the daemon into one file, and runs electron-builder for the current OS. Output goes to `apps/desktop/release/`.
+
+Tagged pushes (`v*`) build macOS and Linux packages in GitHub Actions and attach them to a draft release (`.github/workflows/release.yml`). To sign and notarize the macOS build, add these repository secrets: `MAC_CERT_P12_BASE64`, `MAC_CERT_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Without them the build is ad-hoc signed.
 
 ## Tests
 

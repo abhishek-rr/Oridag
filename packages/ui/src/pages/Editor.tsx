@@ -38,7 +38,8 @@ export function EditorPage({ id }: { id: string }) {
 
   const [def, setDefState] = useState<Def | null>(isNew ? blankWorkflow() : null);
   const defRef = useRef<Def | null>(def);
-  const [saved, setSaved] = useState<{ json: string; revision?: string } | null>(isNew ? { json: "" } : null);
+  // A new workflow counts as unsaved only once something was changed.
+  const [saved, setSaved] = useState<{ json: string; revision?: string } | null>(isNew ? { json: JSON.stringify(cleanDef(blankWorkflow())) } : null);
   const [selection, setSelectionState] = useState<Selection>(null);
   const selRef = useRef<Selection>(null);
   const [paneKey, setPaneKey] = useState(0);
@@ -300,8 +301,8 @@ export function EditorPage({ id }: { id: string }) {
         </div>
         <div className="spacer" />
         <div className="pop-anchor">
-          <button className={`pill btnlike ${errors.length ? "red" : problems.length ? "amber" : "green"}`} data-testid="validity" data-uptodate={upToDate ? "1" : "0"} onClick={() => setMenu(menu === "problems" ? null : "problems")} disabled={!problems.length}>
-            <span className="d" />{errors.length ? `${errors.length} to fix` : problems.length ? `${problems.length} warning${problems.length > 1 ? "s" : ""}` : "Ready"}
+          <button className={`pill btnlike ${checked === null ? "" : errors.length ? "red" : problems.length ? "amber" : "green"}`} data-testid="validity" data-uptodate={upToDate ? "1" : "0"} onClick={() => setMenu(menu === "problems" ? null : "problems")} disabled={checked === null || !problems.length}>
+            <span className="d" />{checked === null ? "Checking…" : errors.length ? `${errors.length} to fix` : problems.length ? `${problems.length} warning${problems.length > 1 ? "s" : ""}` : "Ready"}
           </button>
           {menu === "problems" && problems.length > 0 && (
             <div className="popover problems" data-testid="problems">
