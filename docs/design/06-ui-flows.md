@@ -36,7 +36,7 @@ Tabs: **Overview** · **Session** · **Artifacts** [S candidates adopted].
 - Artifacts: inputs manifest and outputs with kind, locator, digest, producer, and open/reveal actions.
 - Intervention card (when open): *"Claude wants to run `git push origin feature/x` in /Users/me/src/app"*, the provider options as buttons (Allow once / Allow always for session / Deny), and the expiry countdown. States are shown as text: Waiting → Sending… → Delivered → (agent continues) / Expired / Orphaned (the attempt ended). Duplicate clicks are disabled after the first; if the network drops after send, the card re-queries the state instead of resending.
 - Structured questions: not in MVP (D-14).
-- Unsupported (Codex `exec`, D-19) → "Codex rejected an action that needed approval. [Open in terminal] to continue the session interactively, or [Retry]."
+- Unsupported (questions in MVP, or a harness with no approval channel) → "This harness can't answer here. [Open in terminal]".
 
 ## F6. Settings [S]
 Global defaults (harness, working-dir roots, timeouts, concurrency ceiling, trust default), harness management (status, version, tested range, install/update commands, sign-in instructions), webhook listener (port, enable), retention, diagnostics export, service status (installed, running, restart, logs).

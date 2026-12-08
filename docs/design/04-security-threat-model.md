@@ -43,11 +43,11 @@ flowchart LR
 | Harness | Trust-all invocation | When it can still ask | Halt-and-wait possible? |
 |---|---|---|---|
 | Claude Code | `--permission-mode bypassPermissions` (always passed explicitly: `claude -p` otherwise starts in Manual mode [V]) | managed policy or protected actions [U exact set] | **Yes**, via `--permission-prompt-tool` relay (02 §9.4) |
-| Codex | `codex exec --dangerously-bypass-approvals-and-sandbox` | managed `prompt-user` rules [V] | **No**: `codex exec` rejects at once (D-19) |
+| Codex | codex-acp, mode `agent-full-access` (disables Codex's sandbox) | managed `prompt-user` rules [V] | **Yes**, via ACP permission requests |
 | Kiro | `kiro-cli chat --no-interactive --trust-all-tools` | deny rules still apply [V]; prompts [U] | [U] |
 
 Notes:
-- **Exact provider semantics must be pinned per tested version** [O]. Codex's bypass flag also disables its sandbox; Claude's `bypassPermissions` differs from `auto` and `dontAsk`.
+- **Exact provider semantics must be pinned per tested version** [O]. Codex's `agent-full-access` mode also disables its sandbox; Claude's `bypassPermissions` differs from `auto` and `dontAsk`.
 - **Accepted residual risk**: with no approvals, prompt injection through artifacts or MCP-sourced content (T4) and unintended side effects (T5) rely on the harness's own guardrails, working-directory scoping, timeouts and the user's review of workflows. Mitigations that stay: imported workflows land disabled (T3), a first-run confirm per new working directory (T16), and per-step tool deny-lists passed to the harness where supported.
 - A per-workflow or per-step override to a stricter mode (e.g. Claude `acceptEdits`/`manual` with the approval relay) stays available for users who want it; the UI shows the effective mode on each step node ("Trusted: no approvals").
 - The harness's own sandbox and managed policies are never overridden. If a managed setting forbids bypass, the step shows "Trust-all blocked by managed policy".

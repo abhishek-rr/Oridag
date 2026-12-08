@@ -82,29 +82,29 @@ Labels: **[V]** verified evidence (primary doc or source read, or CLI output obs
 
 ## 3. Recommended MVP route per provider [R]
 
-**Owner decision 2026-12-08 (D-01): every harness is driven through its own CLI**, for one consistent implementation. The ACP evidence above stays on record as a possible future route.
+**Owner decisions 2026-12-08:** CLI routes by default (D-01), with **Codex on ACP** so its runs can halt and wait on approvals (D-19).
 
 | Provider | Tier | MVP route | Strengths | Gaps on this route |
 |---|---|---|---|---|
 | **Claude Code** (onboarding default) | 1 | `claude -p --input-format stream-json --output-format stream-json --verbose --session-id <oridag-uuid> --permission-mode bypassPermissions --permission-prompt-tool mcp__oridag__approve` | Explicitly permitted subscription path; preassigned session ID anchors crash recovery *before* launch; approvals can halt and wait; handoff via `claude --resume` | structured questions [U] |
-| **OpenAI Codex** | 1 | `codex exec --json --dangerously-bypass-approvals-and-sandbox` + `codex exec resume <thread_id>` | Structured JSONL events with `thread_id` [V]; `--output-schema`; handoff via `codex resume` | approvals are rejected instantly, so no halt-and-wait (D-19) |
+| **OpenAI Codex** | 1 | **ACP via `@agentclientprotocol/codex-acp`** (owner decision 2026-12-08, D-19), pinned, `CODEX_PATH` → user's `codex` | Approvals halt and wait; reuses `~/.codex` login [V source]; vendor co-maintained; session load | extra package to pin; bundled-codex version coupling unless `CODEX_PATH` is set |
 | **Kiro CLI** | 1b | `kiro-cli chat --no-interactive --trust-all-tools` + `--resume-id` | Vendor CLI; documented resume ID; trust-all flag [V vendored docs] | structured output, headless session-ID report, approval behaviour all [U] (D-20) |
 | Gemini CLI, Antigravity, Copilot, others | — | out of MVP (D-17) | | |
 
 **[R] Version policy.** Each route carries a tested range (`min`, `lastTested`), the same rule as KiroCrew R-LAU-3. Below `min` is refused with the install command. Above `lastTested` shows one notice and proceeds.
 
-**[R] Install policy.** Oridag never bundles or modifies a provider CLI. It detects the CLI, shows the vendor's install command, and runs it only after explicit consent (settled proposal). With CLI routes there is no adapter package to install: Oridag uses the CLI the user installed, so headless runs and the user's own interactive sessions share one version.
+**[R] Install policy.** Oridag never bundles or modifies a provider CLI. It detects the CLI, shows the vendor's install command, and runs it only after explicit consent (settled proposal). Claude and Kiro need no adapter package. For Codex, Oridag installs a pinned `codex-acp` into its app-data directory with consent and points `CODEX_PATH` at the user's installed `codex`, so headless runs and the user's interactive sessions share one version.
 
-**[R] Sign-in policy.** Oridag never runs a provider login inside its own UI and never reads credential files. It detects status (`claude auth status --json`, `codex login status`, `kiro-cli whoami`) and opens the user's terminal with the vendor command. This stays clear of "offer Claude.ai login into their own applications" and keeps "provider auth with the harness".
+**[R] Sign-in policy.** Oridag never runs a provider login inside its own UI and never reads credential files. It detects status (`claude auth status --json`, ACP `auth/status` for Codex, `kiro-cli whoami`) and opens the user's terminal with the vendor command. This stays clear of "offer Claude.ai login into their own applications" and keeps "provider auth with the harness".
 
 ## 4. Implications of a wrong harness choice
 
 | Wrong choice | Subscription friction | Session portability | Support burden |
 |---|---|---|---|
 | Claude via ACP adapter on a subscription | Policy exposure: Anthropic "may [enforce] without prior notice" (legal page). Users could see refusals or billing moved to credits. | Same transcript store, so similar | Large adapter surface (100+ source files) and a proprietary licence; coupled to Agent SDK releases |
-| Codex via `codex exec` only | None | Fine (`exec resume`) | No halt-and-wait on approvals: acceptable under the trust-all default (D-08), with Retry / Open in terminal as the fallback (D-19) **← chosen** |
+| Codex via `codex exec` only | None | Fine (`exec resume`) | No halt-and-wait on approvals |
 | Codex via raw app-server | None | Best | Experimental protocol; breakage on every Codex release |
-| Codex via codex-acp with bundled codex | None | The adapter's codex version may differ from the user's `codex` TUI, so `codex resume` of an Oridag thread may fail on a version mismatch [U] | Two version pins to track |
+| Codex via codex-acp with bundled codex | None | The adapter's codex version may differ from the user's `codex` TUI, so `codex resume` of an Oridag thread may fail on a version mismatch [U] | Two version pins to track; mitigated by `CODEX_PATH` **← chosen (D-19)** |
 | Gemini CLI for consumer users | Hard failure: consumer plans no longer served | n/a | Users blame Oridag |
 | Kiro without the protocolVersion quirk | None | n/a | `-32602 Invalid params` on initialize [V KiroCrew] |
 
@@ -113,7 +113,7 @@ Labels: **[V]** verified evidence (primary doc or source read, or CLI output obs
 1. Claude: a headless `claude -p --session-id X` run, then `claude --resume X` interactively in the same cwd: does it show the history, and is any in-flight background work lost?
 2. Claude: `--permission-prompt-tool` round trip through an Oridag stdio MCP server; the shape of `AskUserQuestion` in stream-json.
 3. Claude: run from a launchd LaunchAgent and a systemd user unit. Does keychain/OAuth work without an unlocked GUI session? Are the token refresh and `loginExpiresAt` behaviour as observed?
-4. Codex: does `codex exec` reuse the existing `~/.codex` ChatGPT login when launched by the daemon? Does an exec thread open with `codex resume <thread_id>`? Under bypass mode, which requests still need a human, and how does the agent react to the rejection?
+4. Codex: does codex-acp, launched by the daemon, reuse the existing `~/.codex` ChatGPT login without a new login? Does a codex-acp thread open with `codex resume`? Which requests still reach Oridag under `agent-full-access`?
 5. Kiro: does `kiro-cli chat --no-interactive` have a structured output mode? How is the session ID reported? Does `--no-interactive --resume-id` work? What happens to an approval request in headless mode?
 6. Every provider: signed-out behaviour, restart mid-turn, cancellation leaves no orphan processes, one harmless approval (for example, allow `ls` in a temp dir).
 

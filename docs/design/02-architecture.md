@@ -15,7 +15,7 @@ Labels: **[S]** settled in the handoff (preserved), **[V]** verified evidence, *
 | A-07 | **Daemon and SDK in TypeScript on Node.js** (single language with Electron and the shared schema package) | [R] | reuse; one schema package |
 | A-08 | **SQLite (WAL) is the authoritative store**; large logs and artifacts live on the filesystem, referenced by digest | [R] | §6 |
 | A-09 | **Client API: versioned HTTP + SSE over a Unix domain socket / Windows named pipe**; optional loopback TCP with a bearer token only for the future browser UI | [R] | §8; D-11 |
-| A-10 | **Every harness is driven through its own CLI** (Claude `claude -p`, Codex `codex exec`, Kiro `kiro-cli chat --no-interactive`); no ACP client in MVP | **Owner decision 2026-12-08** (replaces the settled "prefer ACP" rule) | 01 §3; D-01, D-02 |
+| A-10 | **Claude and Kiro through their own CLIs; Codex through the ACP adapter `@agentclientprotocol/codex-acp`** (needed so Codex runs can halt and wait on approvals) | **Owner decisions 2026-12-08** (CLI default, Codex exception D-19) | 01 §3; D-01, D-02, D-19 |
 | A-11 | Workflow definitions are daemon-owned; YAML is import/export with semantic round-trip | [R] | D-05 |
 | A-12 | Promotion control = **step admission hold** (freeze admission; running attempts continue); edge-level controls deferred | [R] | §5.4; D-06 |
 | A-13 | OS service manager supervises the daemon (launchd LaunchAgent / systemd user unit / Windows per-user Scheduled Task); Electron is a fallback launcher only | [R] | §7; D-12 |
@@ -48,7 +48,7 @@ flowchart LR
   end
   subgraph Harnesses
     CC[claude CLI]
-    CX[codex exec]
+    CX[codex-acp → codex app-server]
     KR[kiro-cli chat]
   end
   UI <--> MAIN <--> API
@@ -370,7 +370,7 @@ sequenceDiagram
 
 ```ts
 interface HarnessAdapter {
-  id: string;                      // "claude-cli", "codex-cli", "kiro-cli"
+  id: string;                      // "claude-cli", "codex-acp", "kiro-cli"
   detect(): Promise<Detection>;    // installed?, version, path, inRange, signedIn (via vendor status cmd)
   capabilities(v: string): Caps;   // static table per tested version + runtime negotiation
   start(spec: AttemptSpec, sink: EventSink, signal: AbortSignal): Promise<AttemptHandle>;
@@ -391,16 +391,21 @@ type AdapterEvent = { seq; ts; kind: "text"|"thought"|"tool_call"|"tool_update"|
 ### 9.1 Claude native adapter specifics [R]
 `claude -p --input-format stream-json --output-format stream-json --verbose --session-id <uuid> --permission-mode <m> --setting-sources user,project,local [--permission-prompt-tool mcp__oridag__approve --mcp-config <oridag-approval-server.json>]`, cwd = step workingDirectory. Oridag's approval MCP server is a tiny stdio server, spawned by the CLI, that relays to the daemon socket with the attempt nonce. Set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` per step timeout [V headless doc: 10-minute idle cap on background work]. Native open: `claude --resume <uuid>` in cwd.
 
-### 9.2 Codex CLI adapter specifics [R]
-`codex exec --json --cd <workingDirectory> --dangerously-bypass-approvals-and-sandbox "<prompt>"` (trust-all default; D-08). Follow-up / resume: `codex exec resume <thread_id> --json "<turn>"`. The first JSONL event is `thread.started {thread_id}` ("Can be used to resume the thread later") [V `codex-rs/exec/src/exec_events.rs`]; then `turn.started`, `item.started|updated|completed`, `turn.completed|failed`, `error`. Structured final output: `--output-schema <file>` and `-o <file>` [V help]. Do **not** pass `--trust` automatically (it persists project trust incl. MCP outside the sandbox [V help]). Native open: `codex resume <thread_id>` in cwd [I].
-**Approvals:** `codex exec` "immediately rejects approval requests it receives" [V source]. Under bypass mode requests should be rare, but when one happens the attempt cannot halt and wait: it surfaces as a rejected action. Handling options are in D-19.
+### 9.2 Codex ACP adapter specifics [R]
+Route: `@agentclientprotocol/codex-acp` (2.13.0 observed; authors OpenAI, JetBrains, Zed; Apache-2.0 [V]) over ACP v1 JSON-RPC on stdio, using `@agentclientprotocol/sdk`. The adapter starts Codex's app-server and maps ACP to Codex threads [V README].
+- **Login reuse**: the adapter spawns the app-server with the inherited environment and sets no `CODEX_HOME` of its own [V `src/CodexJsonRpcConnection.ts`], so Codex reads the user's existing login from `$CODEX_HOME` (default `~/.codex`); `account/read` reports an existing ChatGPT login as authenticated [V `src/CodexAcpClient.ts`]. The daemon must run with the user's `HOME`/`CODEX_HOME`. Keychain-stored credentials from a background service [U] (same question as Claude). Not tested on a real account (M1).
+- **Version**: set `CODEX_PATH` to the user's installed `codex` when it is inside the adapter's tested range, so login, thread store and `codex resume` share one version; otherwise fall back to the adapter's bundled `@openai/codex` and show a notice.
+- **Trust-all**: initial mode `agent-full-access` (`INITIAL_AGENT_MODE`) [V README]. Requests Codex still raises arrive as `session/request_permission` → Oridag intervention → **the run halts and waits** for the user.
+- **Questions**: Codex's async questions arrive as form elicitations [V docs]; MVP renders allow/deny only and offers "Open in terminal" for questions unless D-14 is extended.
+- **Sessions**: `session/new`, `session/prompt`, `session/cancel`, `session/load` (`loadSession: true`) [V source]; `auth/status` for sign-in detection [V docs]. Native open: `codex resume <thread_id>` [I; works best with the shared `CODEX_PATH`]. Two writers: Codex holds a writer lock per thread [V README], so Oridag treats "Open in terminal" as a handoff (D-15).
+- **Protocol**: request `protocolVersion: 1` (v2 is "Preview… not frozen" [V]). Advertise no fs/terminal client capabilities; pass `mcpServers: []` (Codex keeps its own MCP config [S]).
 
 ### 9.3 Kiro CLI adapter specifics [R, weakest evidence]
 `kiro-cli chat --no-interactive --trust-all-tools "<prompt>"` in cwd [V vendored Kiro docs in KiroCrew: `--no-interactive`, `--trust-all-tools` "approves calls that would otherwise prompt; deny rules still apply"]. Resume: `kiro-cli chat --no-interactive --resume-id <id>` [V `--resume-id`; combination with `--no-interactive` I]. Sessions are UUIDs in `~/.kiro/sessions/cli/` [V]. **[U] Not found in any source reachable from this research:** a structured/JSON output mode for `--no-interactive`, how the session ID is reported for a headless run, and what happens to an approval request in headless mode. Fallback if there is no structured output: treat stdout as plain text, capture the session ID by diffing `~/.kiro/sessions/cli/` before/after launch (fragile with concurrency 1+ in the same directory), and mark the Kiro route "basic" in the UI (no tool-call view, no in-app approvals). Set `KIRO_CHAT_LOG_FILE` per attempt (default log is one shared file per machine) [V KiroCrew]. Native open: `kiro-cli chat --resume-id <id>` [V].
 
-### 9.4 What "halts on awaiting approval" means per CLI route [R]
+### 9.4 What "halts on awaiting approval" means per route [R]
 | Route | Harness still asks under trust-all? | Can the run halt and wait for the user? |
 |---|---|---|
 | Claude `claude -p --permission-mode bypassPermissions` | Possible (managed policy, protected paths; exact set [U] until M6) | **Yes**: `--permission-prompt-tool` relays the request to Oridag; the step shows "Waiting for approval" until answered or `interventionTimeout` |
-| Codex `codex exec --dangerously-bypass-approvals-and-sandbox` | Rare; managed `prompt-user` rules can still require a human [V app-server README] | **No**: exec rejects at once. The step continues or fails per the agent's reaction; Oridag records `tool_denied` and offers "Open in terminal" (D-19) |
+| Codex via codex-acp, mode `agent-full-access` | Rare; managed `prompt-user` rules can still require a human [V app-server README] | **Yes**: `session/request_permission` becomes an Oridag intervention |
 | Kiro `kiro-cli chat --no-interactive --trust-all-tools` | Deny rules still apply [V]; prompts [U] | [U] until M6 |

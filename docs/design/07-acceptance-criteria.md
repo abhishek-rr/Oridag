@@ -65,7 +65,7 @@ The design is accepted when each scenario below has a traced answer in the desig
 | F3 | **Partial external failure**: provider rate limit or 5xx mid-run | Classified `rate_limited`/`provider_error`; retry policy with backoff; diagnostics kept |
 | F4 | **Partial external failure**: step succeeded but its required artifact reference is inaccessible at bind time (file changed, commit gone) | Downstream `failed_inputs` with the reason; upstream success stands; user can rerun the upstream |
 | F5 | Cancel mid-tool-call | Process tree gone ≤ 10 s; attempt `canceled`; no orphan in `ps` |
-| F6 | Codex rejects an approval under `codex exec` | `tool_denied` recorded; step outcome follows the agent; inspector offers Retry / Open in terminal (D-19) |
+| F6 | Codex raises an approval under `agent-full-access` | Step `awaiting_intervention`; answering via Oridag resumes the Codex turn |
 | F7 | Native handoff | "Open in terminal" runs the vendor resume command; attempt marked `handed_off` (D-15) |
 | F8 | Claude halts on an approval under bypass mode | Step `awaiting_intervention`; run waits; answering resumes it; timeout per policy |
 

@@ -18,13 +18,14 @@
 | Date | Decision |
 |---|---|
 | 2026-12-07 | **D-12** macOS + Linux first; Windows later |
-| 2026-12-08 | **D-01 / D-02** every harness driven through its own CLI (`claude -p`, `codex exec`, `kiro-cli chat --no-interactive`); no ACP client in MVP |
+| 2026-12-08 | **D-01** CLI routes by default: `claude -p`, `kiro-cli chat --no-interactive` |
+| 2026-12-08 | **D-02 / D-19** Codex via the ACP adapter `codex-acp`, so Codex runs can halt and wait on approvals; reuses the user's `~/.codex` login |
 | 2026-12-08 | **D-08** skip approvals by default for every run; a run halts on `awaiting_intervention` only when the harness still asks |
 | 2026-12-08 | **D-10** webhook triggers removed from MVP (manual + schedule only); future feature |
 
 ## Summary of findings
 1. **Claude Code via the CLI** is the clearly permitted subscription path. Anthropic restricts Agent-SDK products (which the Claude ACP adapter is) but explicitly allows a user's own sign-in to the unmodified `claude` binary. `--session-id` lets Oridag fix the session ID before launch, and `--permission-prompt-tool` lets a run halt and wait on an approval.
-2. **Codex via `codex exec`** gives structured JSONL with a resumable `thread_id`, but rejects approval requests instantly, so a Codex run cannot halt and wait (D-19).
+2. **Codex via `codex-acp`**: the only non-experimental route where an approval request reaches Oridag and the run waits for the user. It reads the user's existing `~/.codex` login [V source]; Oridag points it at the user's installed `codex` to keep one version.
 3. **Kiro via `kiro-cli chat --no-interactive`** has the thinnest evidence: `--trust-all-tools` and `--resume-id` are documented, but no structured output mode or headless session-ID report was found (D-20).
 4. **Gemini CLI is no longer a consumer route** (free and Google AI Pro/Ultra users moved to Antigravity CLI on 2026-06-18). Out of MVP.
 5. **Not yet verified on a real account:** existing-login reuse from the daemon, session handoff, approval behaviour under bypass mode, and service-context auth (01 §5).
@@ -34,7 +35,7 @@
 - **Process ownership and fencing** were stated as goals. They now have a mechanism (pid + start time + nonce, attempt epochs).
 - **Restart-storm bound inside the daemon** (crash ledger → safe mode) in addition to supervisor limits.
 - **Workspace trust for untrusted repos.** Harness project configs can execute code (T16).
-- **Approval behaviour under trust-all differs per CLI**: Claude can halt and wait, Codex rejects, Kiro unknown (02 §9.4).
+- **Approval behaviour under trust-all differs per CLI**: Claude and Codex can halt and wait, Kiro unknown (02 §9.4).
 - **Artifact commit protocol** (outputs dir + digest + bind-time re-check) and the `failed_inputs` state.
 - **Version-range policy** per harness CLI.
 - **Disk-full, corruption and backup behaviour**, plus event-cursor expiry.
@@ -55,7 +56,7 @@ The handoff's candidate sequence still fits, revised for the decisions above:
 1. Runtime + fake-harness foundations.
 2. First verified provider (**Claude CLI**).
 3. Scheduler + recovery.
-4. **Codex and Kiro CLI adapters** (Kiro scope depends on D-20).
+4. **Codex ACP adapter and Kiro CLI adapter** (Kiro scope depends on D-20).
 5. Desktop/editor + history.
 6. Manual + schedule triggers, `oridag` CLI, hardening.
 
