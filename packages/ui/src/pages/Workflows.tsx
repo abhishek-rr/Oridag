@@ -1,18 +1,33 @@
-import { useState } from "react";
-import { useResource, type WorkflowView } from "../api";
+import { useRef, useState } from "react";
+import { post, useResource, type WorkflowView } from "../api";
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
 import { RunDialog } from "../components/RunDialog";
-import { Empty, HARNESS_LABEL, Skeleton, StatusPill, fmtAgo } from "../components/ui";
+import { Empty, HARNESS_LABEL, Modal, Skeleton, StatusPill, fmtAgo, toast, toastError } from "../components/ui";
 
 export function WorkflowsPage() {
   const { data, loading, error } = useResource<WorkflowView[]>("/v1/workflows", (e) => e.type.startsWith("workflow.") || e.type === "run.updated" || e.type === "run.created");
   const [running, setRunning] = useState<WorkflowView | null>(null);
+  const [importErrors, setImportErrors] = useState<{ file: string; list: any[] } | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const importFile = async (f: File) => {
+    try {
+      const r = await post("/v1/workflows", { yaml: await f.text() });
+      const sched = (r.workflow.definition?.triggers ?? []).some((t: any) => t.type === "schedule");
+      toast(sched ? "Imported. Its schedules are off until you turn them on." : "Imported");
+      navigate(`workflows/${r.workflow.id}`);
+    } catch (e: any) {
+      if (e.status === 422 && Array.isArray(e.details)) setImportErrors({ file: f.name, list: e.details.filter((d: any) => d.severity === "error") });
+      else toastError(e);
+    }
+  };
   return (
     <div className="page">
       <div className="page-head">
         <h1>Workflows</h1>
         <div className="spacer" />
+        <button className="btn ghost" onClick={() => file.current?.click()} data-testid="import"><Icon name="upload" size={14} /> Import</button>
+        <input ref={file} type="file" accept=".yaml,.yml,text/yaml" hidden data-testid="import-file" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importFile(f); }} />
         <button className="btn primary" onClick={() => navigate("workflows/new")} data-testid="new-workflow"><Icon name="plus" /> New workflow</button>
       </div>
       {error && !data && <div className="banner red">{error.message}</div>}
@@ -43,6 +58,13 @@ export function WorkflowsPage() {
             );
           })}
         </div>
+      )}
+      {importErrors && (
+        <Modal title={`Can't import ${importErrors.file}`} onClose={() => setImportErrors(null)} footer={<button className="btn" onClick={() => setImportErrors(null)}>Close</button>}>
+          <div className="import-errors">
+            {importErrors.list.map((d, i) => <div key={i}><span className="mono muted">{d.line ? `line ${d.line}` : d.path?.join(".")}</span> {d.message}</div>)}
+          </div>
+        </Modal>
       )}
       {running && <RunDialog workflow={running} onClose={() => setRunning(null)} />}
     </div>

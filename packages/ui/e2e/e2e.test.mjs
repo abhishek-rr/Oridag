@@ -58,19 +58,119 @@ test("empty states render", async () => {
   await page.waitForSelector("text=Nothing needs you");
 });
 
-test("editor validates live and creates a workflow", async () => {
+test("editor: canvas first, step settings in a side pane, no YAML", async () => {
   await page.click("a.nav:has-text('Workflows')");
   await page.click("[data-testid=new-workflow]");
-  const area = page.locator("[data-testid=yaml]");
-  await area.fill(YAML("Research").replace("dependsOn: [research]", "dependsOn: [reserch]"));
-  await page.waitForSelector("[data-testid=validity]:has-text('1 error')");
-  assert.match(await page.locator("[data-testid=diagnostics]").innerText(), /did you mean 'research'/);
+  // Only the canvas: a Start node, an "add a step" placeholder, no YAML and no side pane.
+  await page.waitForSelector("[data-testid=start-node]");
+  assert.equal(await page.locator("textarea[data-testid=yaml]").count(), 0);
+  assert.equal(await page.locator("[data-testid=side-pane]").count(), 0);
+  assert.equal(await page.locator("text=does not exist").count(), 0);
+  // With no default folder in Settings, the editor asks for one instead of warning about a placeholder.
+  await page.waitForSelector("[data-testid=folder-banner]");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('to fix')");
   assert.equal(await page.locator("[data-testid=save]").isDisabled(), true);
-  await area.fill(YAML("Research"));
-  await page.waitForSelector("[data-testid=validity]:has-text('Valid')");
+
+  // First step: click the placeholder, fill in the form.
+  await page.click("[data-testid=add-first-step]");
+  await page.waitForSelector("[data-testid=side-pane]");
+  await page.fill("[data-testid=step-name]", "Research");
+  await page.fill("[data-testid=step-prompt]", "@say researching ${inputs.topic}\n@append ### research\\nfound 3 options");
+  await page.waitForSelector(".node[data-step=research] .n-name:has-text('Research')");
+
+  // Second step, added after the selected one.
+  await page.click("[data-testid=add-step]");
+  await page.waitForSelector(".node[data-step=research]"); // the ID follows the name once you leave the field
+  await page.fill("[data-testid=step-name]", "Decide");
+  await page.press("[data-testid=step-name]", "Enter");
   await page.waitForSelector(".node[data-step=decide]");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('2 to fix')"); // the folder, and Decide's prompt
+  await page.click("[data-testid=validity]");
+  assert.match(await page.locator("[data-testid=problems]").innerText(), /Decide\s*Write a prompt/);
+  await page.locator("[data-testid=problems] .problem", { hasText: "Decide" }).click();
+  await page.fill("[data-testid=step-prompt]", "@ask Write decision.md?\n@write artifacts/decision.md # Decision\\nPick option 2\n@append ### decide\\nchose option 2");
+  // "Runs after" mirrors the canvas edge; the reverse edge would be a loop, so it is disabled.
+  await page.locator("[data-testid=deps] label", { hasText: "Research" }).locator("input").isChecked().then((v) => assert.equal(v, true));
+  await page.click(".node[data-step=research]");
+  assert.equal(await page.locator("[data-testid=deps] label", { hasText: "Decide" }).locator("input").isDisabled(), true);
+
+  // Run input, declared on the Start node.
+  await page.click("[data-testid=start-node]");
+  await page.click("[data-testid=add-input]");
+  const nameInput = page.locator("[data-testid=input-name-input]");
+  await nameInput.fill("topic");
+  await nameInput.press("Enter");
+  await page.waitForSelector("[data-testid=start-node]:has-text('1 input')");
+
+  // Workflow settings: name, folder, agent.
+  await page.click("[data-testid=workflow-settings]");
+  await page.fill("[data-testid=wf-name]", "Research");
+  await page.fill("[data-testid=wf-folder]", project + "-missing");
+  await page.waitForSelector(".field-warn:has-text('does not exist')"); // a real typo is flagged on the field
+  await page.fill("[data-testid=wf-folder]", project);
+  await page.selectOption("[data-testid=wf-harness]", "fake");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('Ready')");
+  assert.equal(await page.locator("[data-testid=folder-banner]").count(), 0);
+
+  // Undo and redo with the keyboard (focus off the form).
+  await page.click(".react-flow__pane");
+  await page.waitForSelector(".node[data-step=research] .n-meta:has-text('Test harness')");
+  await page.keyboard.press("Control+z");
+  await page.waitForSelector(".node[data-step=research] .n-meta:has-text('Claude Code')");
+  await page.keyboard.press("Control+Shift+z");
+  await page.waitForSelector(".node[data-step=research] .n-meta:has-text('Test harness')");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('Ready')");
+
   await page.click("[data-testid=save]");
-  await page.waitForSelector("text=Revision 1");
+  await page.waitForSelector("text=revision 1");
+  const wf = d.engine.listWorkflows().find((w) => w.name === "Research");
+  assert.deepEqual(wf.definition.steps.decide.dependsOn, ["research"]);
+  assert.equal(wf.definition.defaults.harness, "fake");
+  assert.equal(wf.definition.triggers[0].inputs.topic.required, true);
+
+  // Delete a connection by selecting it; save; put it back with undo.
+  await page.click(".react-flow__edge[data-id='research->decide']", { force: true });
+  await page.waitForSelector(".edge-hint");
+  await page.keyboard.press("Delete");
+  await page.waitForSelector("[data-testid=start-node]"); // still rendered
+  assert.equal(await page.locator(".react-flow__edge[data-id='research->decide']").count(), 0);
+  await page.keyboard.press("Control+z");
+  await page.waitForSelector(".react-flow__edge[data-id='research->decide']", { state: "attached" });
+  assert.equal(await page.locator("[data-testid=save]").isDisabled(), true); // back to the saved state
+});
+
+test("export and import YAML from the menus", async () => {
+  const wf = d.engine.listWorkflows().find((w) => w.name === "Research");
+  await page.goto(`${ui.url.split("?")[0]}#/workflows/${wf.id}`);
+  await page.click("[data-testid=more]");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("[data-testid=export]")]);
+  assert.equal(dl.suggestedFilename(), "research.yaml");
+  const text = await (await import("node:fs/promises")).readFile(await dl.path(), "utf8");
+  assert.match(text, /apiVersion: oridag\.dev\/v1alpha1/);
+  assert.match(text, /decide:/);
+
+  await page.click("a.nav:has-text('Workflows')");
+  await page.setInputFiles("[data-testid=import-file]", { name: "broken.yaml", mimeType: "text/yaml", buffer: Buffer.from("apiVersion: oridag.dev/v1alpha1\nkind: Workflow\nmetadata: { name: Broken }\nsteps:\n  a: { prompt: hi, dependsOn: [b] }\n") });
+  await page.waitForSelector(".modal:has-text('unknown step')");
+  await page.click(".modal button:has-text('Close')");
+  await page.setInputFiles("[data-testid=import-file]", { name: "copy.yaml", mimeType: "text/yaml", buffer: Buffer.from(text.replace(/name: Research/, "name: Imported copy")) });
+  await page.waitForSelector(".title-input[value='Imported copy']");
+  await page.waitForSelector(".node[data-step=decide]");
+  assert.equal(await page.locator("[data-testid=side-pane]").count(), 0);
+  await page.click("[data-testid=more]");
+  await page.click(".popover button:has-text('Delete workflow')");
+  await page.waitForSelector("text=Research");
+});
+
+test("a default folder in Settings means no folder prompt", async () => {
+  d.engine.updateSettings({ defaults: { ...d.engine.settings().defaults, workingDirectory: project } });
+  await page.click("a.nav:has-text('Workflows')");
+  await page.click("[data-testid=new-workflow]");
+  await page.waitForSelector("[data-testid=start-node]");
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator("[data-testid=folder-banner]").count(), 0);
+  d.engine.updateSettings({ defaults: { ...d.engine.settings().defaults, workingDirectory: undefined } });
+  await page.click("a.nav:has-text('Workflows')");
 });
 
 test("run with inputs, approve, see the Task, edit it", async () => {

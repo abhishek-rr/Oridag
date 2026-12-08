@@ -69,6 +69,22 @@ describe("edge cases", () => {
     expect(readFileSync(join(e.d.paths.logsDir, r.id, `${att.id}.log`), "utf8").length).toBeLessThan(10_000);
   });
 
+  it("validate takes a definition, returns YAML for export, and flags missing folders even with other errors", async () => {
+    const base = { apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "Form" } };
+    const ok = e.d.engine.validate({ definition: { ...base, defaults: { workingDirectory: e.project }, steps: { a: { prompt: "hi" } } } });
+    expect(ok.valid).toBe(true);
+    expect(ok.yaml).toMatch(/name: Form/);
+    const bad = e.d.engine.validate({ definition: { ...base, defaults: { workingDirectory: join(e.project, "nope") }, steps: { a: { prompt: "" } } } });
+    expect(bad.valid).toBe(false);
+    expect(bad.yaml).toBeUndefined();
+    expect(bad.diagnostics.map((d) => d.code).sort()).toEqual(["prompt", "working_dir_missing"]);
+    // A form-created workflow keeps its layout, and moving nodes alone doesn't make a new revision.
+    const created = e.d.engine.createWorkflow({ definition: { ...base, defaults: { workingDirectory: e.project }, steps: { a: { prompt: "hi" } }, "x-oridag-layout": { a: { x: 10, y: 20 } } } }).workflow;
+    const moved = e.d.engine.updateWorkflow(created.id, { definition: { ...created.definition, "x-oridag-layout": { a: { x: 50, y: 20 } } } }, created.revision!.id).workflow;
+    expect(moved.revision!.id).toBe(created.revision!.id);
+    expect(moved.definition!["x-oridag-layout"]!.a.x).toBe(50);
+  });
+
   it("rejects oversized and malformed requests", async () => {
     await expect(e.c.post("/v1/workflows", { yaml: "x".repeat(5 * 1024 * 1024) })).rejects.toMatchObject({ status: 413 });
     await expect(e.c.post("/v1/workflows/nope/runs", { inputs: [] })).rejects.toMatchObject({ status: 400 });

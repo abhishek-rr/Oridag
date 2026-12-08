@@ -138,8 +138,10 @@ export class Engine {
 
   validate(input: { yaml?: string; definition?: unknown }) {
     const r = this.parse(input);
-    if (r.def) r.diagnostics.push(...this.folderWarnings(r.def));
-    return { valid: !hasErrors(r.diagnostics), diagnostics: r.diagnostics, definition: r.def };
+    // Check folders even while other errors remain, so the editor can flag the field right away.
+    const shape = r.def ?? (input.definition && typeof input.definition === "object" ? input.definition as WorkflowDef : undefined);
+    if (shape) { try { r.diagnostics.push(...this.folderWarnings(shape)); } catch { /* malformed; other diagnostics cover it */ } }
+    return { valid: !hasErrors(r.diagnostics), diagnostics: r.diagnostics, definition: r.def, yaml: r.def ? r.yaml : undefined };
   }
 
   /** Working directories that don't exist yet: fine to save, but every step there would fail. */
@@ -147,12 +149,12 @@ export class Engine {
     const out: Diagnostic[] = [];
     const seen = new Set<string>();
     const check = (dir: string | undefined, path: (string | number)[]) => {
-      if (!dir || seen.has(dir) || !dir.startsWith("/")) return;
+      if (typeof dir !== "string" || !dir || seen.has(dir) || !dir.startsWith("/")) return;
       seen.add(dir);
       if (!existsSync(dir)) out.push({ severity: "warning", code: "working_dir_missing", message: `folder ${dir} does not exist on this machine`, path });
     };
     check(def.defaults?.workingDirectory, ["defaults", "workingDirectory"]);
-    for (const [k, st] of Object.entries(def.steps ?? {})) check(st.workingDirectory, ["steps", k, "workingDirectory"]);
+    for (const [k, st] of Object.entries(def.steps ?? {})) check(st?.workingDirectory, ["steps", k, "workingDirectory"]);
     return out;
   }
 

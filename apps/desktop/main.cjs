@@ -1,6 +1,6 @@
 // Oridag desktop shell. The renderer is sandboxed and talks to the daemon only through the
 // oridag:// protocol, which serves the UI and proxies /v1 to the daemon's Unix socket.
-const { app, BrowserWindow, protocol, shell, Menu, dialog } = require("electron");
+const { app, BrowserWindow, protocol, shell, Menu, dialog, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
 const http = require("node:http");
 const net = require("node:net");
@@ -76,7 +76,7 @@ async function createWindow() {
     width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false, title: "Oridag",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     backgroundColor: "#fbfbfc",
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false, preload: path.join(__dirname, "preload.cjs") },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("oridag://app/")) e.preventDefault(); });
@@ -84,6 +84,14 @@ async function createWindow() {
   await win.loadURL("oridag://app/index.html#/runs");
   return win;
 }
+
+ipcMain.handle("oridag:choose-folder", async (event, current) => {
+  if (!event.senderFrame || !event.senderFrame.url.startsWith("oridag://app/")) return null;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const start = typeof current === "string" && current.startsWith("/") && fs.existsSync(current) ? current : os.homedir();
+  const r = await dialog.showOpenDialog(win, { title: "Choose project folder", buttonLabel: "Choose", defaultPath: start, properties: ["openDirectory", "createDirectory"] });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+});
 
 app.whenReady().then(async () => {
   protocol.handle("oridag", (request) => {
