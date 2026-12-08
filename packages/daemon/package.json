@@ -1,0 +1,29 @@
+{
+  "name": "@oridag/daemon",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "oridagd": "dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && cp src/adapters/*.mjs dist/adapters/ && chmod +x dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@oridag/schema": "workspace:*",
+    "node-diff3": "^3.1.2",
+    "croner": "^9.0.0"
+  }
+}

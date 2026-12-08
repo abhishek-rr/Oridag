@@ -1,0 +1,110 @@
+import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
+import { execVersion, spawnHarness, which } from "./proc.js";
+import { JsonRpcPeer } from "./acp.js";
+import { shq } from "./claude.js";
+
+export const CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp";
+const AUTH_RE = /(auth|login|unauthori[sz]ed|401)/i;
+
+/** How to launch the ACP agent: an explicit path, codex-acp on PATH, or npx as a fallback. */
+export function codexAcpCommand(override?: string): { bin: string; args: string[] } | null {
+  if (override) return { bin: override, args: [] };
+  const direct = which("codex-acp");
+  if (direct) return { bin: direct, args: [] };
+  const npx = which("npx");
+  return npx ? { bin: npx, args: ["-y", CODEX_ACP_PACKAGE] } : null;
+}
+
+export function codexAdapter(paths: () => { codex?: string; acp?: string } = () => ({})): Adapter {
+  return {
+    id: "codex",
+    label: "Codex",
+    supportsAsk: true,
+    async detect() {
+      const codex = paths().codex || which("codex");
+      if (!codex) return { harness: "codex", available: false, problem: "codex not found on PATH", hint: "Install Codex (npm i -g @openai/codex) and sign in with `codex login`." };
+      const v = await execVersion(codex);
+      const acp = codexAcpCommand(paths().acp);
+      if (!acp) return { harness: "codex", available: false, path: codex, version: v ?? undefined, problem: "codex-acp not found and npx is unavailable", hint: `npm i -g ${CODEX_ACP_PACKAGE}` };
+      return { harness: "codex", available: true, path: codex, version: v ?? undefined };
+    },
+    async run(ctx: AdapterContext): Promise<AttemptResult> {
+      const codex = paths().codex || which("codex");
+      const acp = codexAcpCommand(paths().acp);
+      if (!codex || !acp) return { ok: false, exitCode: null, errorCode: "harness_missing", error: !codex ? "codex not found on PATH" : "codex-acp not available" };
+      let sessionId: string | undefined;
+      let text = "";
+      const flush = () => { if (text.trim()) ctx.onEvent({ kind: "message", text: text.trim() }); text = ""; };
+      const stderrTail: string[] = [];
+      const proc = spawnHarness({
+        bin: acp.bin, args: acp.args, cwd: ctx.cwd, logFile: ctx.logFile,
+        env: { ...ctx.env, CODEX_PATH: codex, ...(ctx.trust === "trusted" ? { INITIAL_AGENT_MODE: "agent-full-access" } : {}) },
+        onStdoutLine: (l) => peer.handleLine(l),
+        onStderrLine: (l) => { stderrTail.push(l); if (stderrTail.length > 20) stderrTail.shift(); },
+      });
+      if (proc.child.pid) ctx.onSpawn(proc.child.pid);
+      const peer: JsonRpcPeer = new JsonRpcPeer(proc, {
+        async onRequest(method, params) {
+          if (method === "session/request_permission") {
+            flush();
+            const tc = params?.toolCall ?? {};
+            const options: { optionId: string; name: string; kind: string }[] = params?.options ?? [];
+            const a = await ctx.ask({
+              kind: "approval", title: tc.title ? `Allow: ${tc.title}?` : "Codex asks for permission",
+              detail: { toolCall: tc },
+              options: options.map((o) => ({ id: o.optionId, label: o.name, kind: o.kind.startsWith("allow") ? "allow" : "deny" })),
+            });
+            if (a.decision === "cancel") return { outcome: { outcome: "cancelled" } };
+            const want = a.decision === "allow" ? "allow" : "reject";
+            const chosen = (a.optionId && options.find((o) => o.optionId === a.optionId)) ||
+              options.find((o) => o.kind === `${want}_once`) || options.find((o) => o.kind.startsWith(want));
+            return chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : { outcome: { outcome: "cancelled" } };
+          }
+          throw Object.assign(new Error(`unsupported: ${method}`), { code: -32601 });
+        },
+        onNotification(method, params) {
+          if (method !== "session/update") return;
+          const u = params?.update ?? {};
+          switch (u.sessionUpdate) {
+            case "agent_message_chunk":
+              if (u.content?.type === "text") { text += u.content.text; if (text.includes("\n\n")) flush(); }
+              break;
+            case "tool_call": flush(); ctx.onEvent({ kind: "tool", text: u.title ?? u.kind ?? "tool call", data: { status: u.status } }); break;
+            case "tool_call_update": if (u.status === "failed") ctx.onEvent({ kind: "tool", text: `${u.title ?? "tool"} failed` }); break;
+            case "plan": flush(); ctx.onEvent({ kind: "status", text: "Plan: " + (u.entries ?? []).map((e: any) => e.content).join(" · ") }); break;
+          }
+        },
+      });
+      const onAbort = () => {
+        if (sessionId) peer.notify("session/cancel", { sessionId });
+        setTimeout(() => void proc.kill(), 1500);
+      };
+      ctx.signal.addEventListener("abort", onAbort);
+      try {
+        await peer.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "oridag", version: "0.1.0" } });
+        const s = await peer.request<{ sessionId: string }>("session/new", { cwd: ctx.cwd, mcpServers: [] });
+        sessionId = s.sessionId;
+        ctx.onSession(sessionId);
+        if (ctx.model) await peer.request("session/set_model", { sessionId, modelId: ctx.model }).catch(() => ctx.onEvent({ kind: "status", text: `model ${ctx.model} not applied` }));
+        const r = await peer.request<{ stopReason: string }>("session/prompt", { sessionId, prompt: [{ type: "text", text: ctx.prompt }] });
+        flush();
+        await proc.kill();
+        if (r.stopReason === "end_turn") return { ok: true, exitCode: 0, sessionRef: sessionId };
+        return { ok: false, exitCode: 0, sessionRef: sessionId, errorCode: r.stopReason === "cancelled" ? "canceled" : r.stopReason, error: `Codex stopped: ${r.stopReason}` };
+      } catch (e: any) {
+        flush();
+        await proc.kill();
+        const msg = String(e?.message ?? e);
+        const auth = e?.code === -32000 || (AUTH_RE.test(msg) && /auth/i.test(msg));
+        return {
+          ok: false, exitCode: proc.child.exitCode, sessionRef: sessionId,
+          errorCode: auth ? "auth_required" : ctx.signal.aborted ? "canceled" : "agent_error",
+          error: auth ? "Codex is not signed in. Run `codex login` in a terminal." : `${msg}${stderrTail.length ? ` — ${stderrTail.slice(-3).join(" | ")}` : ""}`,
+        };
+      } finally {
+        ctx.signal.removeEventListener("abort", onAbort);
+      }
+    },
+    nativeCommand(ref, cwd) { return `cd ${shq(cwd)} && codex resume ${ref}`; },
+  };
+}
