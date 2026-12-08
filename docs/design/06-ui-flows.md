@@ -7,7 +7,7 @@ Layout [S]: navigation rail (Runs, Workflows, Settings) · contextual left pane 
 2. Harness detection (daemon-side) → cards per harness: *Installed 2.1.337 ✓ · Signed in ✓*, *Not installed*, *Signed out*, *Version below tested range*.
 3. None installed → Claude Code card first [S]: shows the vendor install command and source, [Install] after a consent dialog, or [Copy command].
 4. Signed out → [Open terminal to sign in] runs the vendor command (`claude`, `codex login`, `kiro-cli login`) in the user's terminal; the card polls status every 3 s for 5 min. Oridag never shows its own login form (01 §3).
-5. Offer a template workflow ("Summarize repo changes daily") with `trust: ask` → the first run shows one approval (F5) → offer to switch to Trusted.
+5. Offer a template workflow ("Summarize repo changes daily"). It runs trusted (no approvals) by default (D-08), with a one-line explanation of what that means and where to change it.
 
 ## F2. Create and edit a workflow [S]
 - Workflows → [New] → empty canvas with a manual trigger node.
@@ -35,11 +35,11 @@ Tabs: **Overview** · **Session** · **Artifacts** [S candidates adopted].
 - Session: harness session ID with copy [S]; live stream (text, tool calls collapsed, usage); historical replay from the stored log.
 - Artifacts: inputs manifest and outputs with kind, locator, digest, producer, and open/reveal actions.
 - Intervention card (when open): *"Claude wants to run `git push origin feature/x` in /Users/me/src/app"*, the provider options as buttons (Allow once / Allow always for session / Deny), and the expiry countdown. States are shown as text: Waiting → Sending… → Delivered → (agent continues) / Expired / Orphaned (the attempt ended). Duplicate clicks are disabled after the first; if the network drops after send, the card re-queries the state instead of resending.
-- Structured question card (D-14): rendered form from the elicitation schema; Decline/Cancel buttons [ACP elicitation rules: "Clients MUST… provide clear decline and cancel controls" V].
-- Unsupported → "This harness can't answer here. [Open in terminal]".
+- Structured questions: not in MVP (D-14).
+- Unsupported (Codex `exec`, D-19) → "Codex rejected an action that needed approval. [Open in terminal] to continue the session interactively, or [Retry]."
 
 ## F6. Settings [S]
-Global defaults (harness, working-dir roots, timeouts, concurrency ceiling, trust defaults by origin), harness management (status, version, tested range, install/update commands, sign-in instructions), webhook listener (port, enable), retention, diagnostics export, service status (installed, running, restart, logs).
+Global defaults (harness, working-dir roots, timeouts, concurrency ceiling, trust default), harness management (status, version, tested range, install/update commands, sign-in instructions), webhook listener (port, enable), retention, diagnostics export, service status (installed, running, restart, logs).
 
 ## F7. Error and recovery surfaces
 - After a daemon restart with interrupted attempts: a toast plus Runs badge "2 steps interrupted by restart: review"; each shows **Retry fresh / Resume session / Mark…** (02 §7.3).

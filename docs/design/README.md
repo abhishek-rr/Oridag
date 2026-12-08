@@ -14,43 +14,49 @@
 | [06 · UI flows](06-ui-flows.md) | Onboarding, editing, runs and history, run canvas, inspector and interventions, settings, recovery surfaces |
 | [07 · Acceptance criteria](07-acceptance-criteria.md) | Design acceptance scenarios: restart, stale approval, duplicated delivery, invalid YAML, history pagination, partial external failure and more |
 
-## Summary of findings
+## Owner decisions recorded
+| Date | Decision |
+|---|---|
+| 2026-12-07 | **D-12** macOS + Linux first; Windows later |
+| 2026-12-08 | **D-01 / D-02** every harness driven through its own CLI (`claude -p`, `codex exec`, `kiro-cli chat --no-interactive`); no ACP client in MVP |
+| 2026-12-08 | **D-08** skip approvals by default for every run; a run halts on `awaiting_intervention` only when the harness still asks |
+| 2026-12-08 | **D-10** webhook triggers removed from MVP (manual + schedule only); future feature |
 
-1. **⚠ Claude Code should use the native CLI, not ACP (D-01).** This conflicts with the settled "prefer ACP" rule. The Claude ACP adapter is built on the Agent SDK. Anthropic says third parties may not offer claude.ai login or rate limits for Agent-SDK products unless previously approved, while it explicitly allows a user to sign in to the unmodified `claude` binary with their own plan. The native route also lets Oridag preassign the session ID (`--session-id`), which strengthens crash recovery.
-2. **Codex should use the vendor co-maintained `codex-acp` adapter (D-02).** `codex exec` rejects approval requests outright, and `codex app-server` is experimental.
-3. **Kiro CLI has native ACP** (`kiro-cli acp`, `loadSession`). It needs one protocol-version quirk.
-4. **Gemini CLI is no longer a consumer route.** Free and Google AI Pro/Ultra users moved to Antigravity CLI on 2026-06-18, so Gemini drops to Tier 3.
-5. **Two adapters cover the priority providers:** one Claude native-CLI adapter and one generic ACP client (Codex, Kiro and Tier-3 agents).
-6. **Not yet verified on a real account:** existing-login reuse, session handoff, approval round trips and service-context auth (01 §5). These block D-01, D-02, D-04, D-14 and D-15 from being fully closed.
+## Summary of findings
+1. **Claude Code via the CLI** is the clearly permitted subscription path. Anthropic restricts Agent-SDK products (which the Claude ACP adapter is) but explicitly allows a user's own sign-in to the unmodified `claude` binary. `--session-id` lets Oridag fix the session ID before launch, and `--permission-prompt-tool` lets a run halt and wait on an approval.
+2. **Codex via `codex exec`** gives structured JSONL with a resumable `thread_id`, but rejects approval requests instantly, so a Codex run cannot halt and wait (D-19).
+3. **Kiro via `kiro-cli chat --no-interactive`** has the thinnest evidence: `--trust-all-tools` and `--resume-id` are documented, but no structured output mode or headless session-ID report was found (D-20).
+4. **Gemini CLI is no longer a consumer route** (free and Google AI Pro/Ultra users moved to Antigravity CLI on 2026-06-18). Out of MVP.
+5. **Not yet verified on a real account:** existing-login reuse from the daemon, session handoff, approval behaviour under bypass mode, and service-context auth (01 §5).
 
 ## Omissions found in the baseline
 - **Vendor policy** is a design input: subscription eligibility depends on the route, not only on the provider.
 - **Process ownership and fencing** were stated as goals. They now have a mechanism (pid + start time + nonce, attempt epochs).
 - **Restart-storm bound inside the daemon** (crash ledger → safe mode) in addition to supervisor limits.
 - **Workspace trust for untrusted repos.** Harness project configs can execute code (T16).
-- **Run-origin-based trust**, so external triggers do not inherit trust-all silently.
+- **Approval behaviour under trust-all differs per CLI**: Claude can halt and wait, Codex rejects, Kiro unknown (02 §9.4).
 - **Artifact commit protocol** (outputs dir + digest + bind-time re-check) and the `failed_inputs` state.
-- **Version-range policy** per harness route, and adapter-bundled CLI version coupling (codex-acp).
+- **Version-range policy** per harness CLI.
 - **Disk-full, corruption and backup behaviour**, plus event-cursor expiry.
 - **Per-process harness log isolation.** Kiro's default log is one shared file per machine [V KiroCrew].
 - **The 10-minute background-work cap in `claude -p`**, which must be aligned with step timeouts.
 
 ## Delivery-affecting flags
-- **Platform:** Windows lacks registry ACP binaries for claude-agent-acp and kiro, and needs Job Objects plus a different service model. Recommend macOS + Linux first (D-12).
-- **Packaging:** the daemon is a separate executable (Node SEA) supervised by the OS (D-13). Electron code signing and notarization cover both binaries. Proprietary adapters are installed on demand, never bundled (D-18).
+- **Platform:** macOS + Linux first (D-12, accepted). Windows later needs Job Objects and a different service model.
+- **Packaging:** the daemon is a separate executable (Node SEA) supervised by the OS (D-13). Electron code signing and notarization cover both binaries. Provider CLIs are never bundled (D-18).
 - **Authentication:** macOS keychain access from a LaunchAgent with the GUI session locked is [U]. If it fails, the daemon may need to run inside the logged-in GUI session only (LaunchAgent `LimitLoadToSessionType=Aqua`). Linux headless keyring is also [U].
 - **Service lifecycle:** installing a LaunchAgent or systemd user unit needs a consent step and an uninstall path. The upgrade path must restart the service.
-- **Migration:** schema `apiVersion` v1alpha1 and SQLite `user_version` migrations run forward-only with a backup. ACP v1 is targeted now; v2 is "Preview, not frozen", so plan an adapter upgrade.
+- **Migration:** schema `apiVersion` v1alpha1 and SQLite `user_version` migrations run forward-only with a backup. Provider CLI output formats change between releases, so each adapter pins a tested version range.
 
 ## Review gate
 Deliverables in this package: revised design, evidence matrix, open decisions, acceptance criteria. **Next step is the owner's design review.** After approval, a separate staged implementation plan will cover dependencies, deliverables, test strategy, migration/rollback and exit criteria per stage.
 
-The handoff's candidate sequence still fits, with one revision from this research:
+The handoff's candidate sequence still fits, revised for the decisions above:
 1. Runtime + fake-harness foundations.
-2. First verified provider (**Claude native CLI**).
+2. First verified provider (**Claude CLI**).
 3. Scheduler + recovery.
-4. Generic ACP client (**Codex + Kiro together**).
+4. **Codex and Kiro CLI adapters** (Kiro scope depends on D-20).
 5. Desktop/editor + history.
-6. Triggers, CLI, hardening.
+6. Manual + schedule triggers, `oridag` CLI, hardening.
 
-Moving the ACP client after recovery lets crash semantics be proven on one adapter first.
+Webhooks move to a post-MVP iteration.

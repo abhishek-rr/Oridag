@@ -7,7 +7,7 @@ Labels: [S] settled, [V] verified, [I] inference, [R] recommendation, [O] open.
 - **One versioned semantic schema** (`oridag.dev/v1alpha1`) defined once as a JSON Schema plus TypeScript types in a shared package `@oridag/schema`. The daemon validator, YAML parser, SDK and editor all consume it [S direction].
 - **Storage authority: the daemon** (D-05 option B). YAML is an import/export format. Imported files are converted to canonical JSON, and export renders canonical JSON to YAML deterministically.
 - **Round-trip policy**: *semantic* round-trip is guaranteed (`parse(export(x)) ≡ x`). YAML comments and key order are **not** preserved on import→export in MVP. `metadata.annotations` is the supported place for notes. Layout lives in `x-oridag-layout` (exported, optional, ignored by validation).
-- **Excluded from definitions** [S]: runtime state, credentials, webhook secrets (only `secretRef` names), provider session IDs.
+- **Excluded from definitions** [S]: runtime state, credentials, provider session IDs.
 
 ### 1.1 Field reference
 
@@ -18,16 +18,16 @@ Labels: [S] settled, [V] verified, [I] inference, [R] recommendation, [O] open.
 | `metadata.id` | `wf_` ULID | assigned on import if absent | stable identity |
 | `metadata.name`, `description`, `annotations` | string, map | | |
 | `defaults` | object | see below | precedence: step > workflow defaults > global settings > built-in |
-| `defaults.harness` | `claude-code` \| `codex` \| `kiro` \| `acp:<registryId>` | global setting | |
+| `defaults.harness` | `claude-code` \| `codex` \| `kiro` | global setting | |
 | `defaults.workingDirectory` | absolute path or `${workspace}` | required somewhere | validated: exists, not `/`, not `$HOME` itself |
 | `defaults.timeout` | duration | `60m` | hard limit per attempt |
 | `defaults.idleTimeout` | duration | `30m` | |
 | `defaults.retry` | `{max: int, backoff: {initial, factor, max}}` | `{max: 0}` | |
 | `defaults.concurrency` | int ≥ 1 | `1` [S] | per step |
-| `defaults.trust` | `trusted` \| `ask` \| `restricted` \| `<profile>` | by trigger kind (04 §3) | maps to provider modes |
+| `defaults.trust` | `trusted` \| `ask` | `trusted` (D-08) | `trusted` = harness no-approval mode; `ask` = Claude only in MVP (approval relay) |
 | `triggers[]` | list | `[]` (manual always available unless D-09) | entry nodes on canvas [S] |
 | `triggers[].id` | `tr_` | | stable |
-| `triggers[].type` | `manual` \| `schedule` \| `webhook` | | |
+| `triggers[].type` | `manual` \| `schedule` | | `webhook` reserved for a post-MVP release (D-10) |
 | `triggers[].inputs` | input schema (JSON Schema subset) | | validated at admission |
 | `steps` | map keyed by stable step ID | required, ≥1 | |
 | `steps.<id>.name` | string | id | display only |
@@ -46,7 +46,7 @@ Labels: [S] settled, [V] verified, [I] inference, [R] recommendation, [O] open.
 - Cycle detection reports the cycle path (`a → b → c → a`).
 - Missing references are reported with YAML line/column (parser keeps a source map), e.g. `steps.review.dependsOn[0]: unknown step 'desing' (did you mean 'design'?) at 14:9`.
 - Inputs: every `from` must name an upstream (transitive) step's declared output, or a trigger input.
-- Harness capability checks: `trust: ask` on a harness/route without permission requests is an error (e.g. `codex exec`).
+- Harness capability checks: `trust: ask` on a route without an approval channel is an error (Codex `exec`, Kiro headless [U]).
 - Security checks: absolute paths only, no secrets in literals (best-effort pattern scan → warning), and `workingDirectory` inside the allowed workspace roots if configured.
 - Invalid YAML (syntax) → error with location; import produces **no** revision and **no** partial writes.
 
@@ -102,7 +102,6 @@ steps:
     inputs:
       commit: { from: st_impl.commit }
     prompt: Review commit ${artifacts.st_impl.commit.locator}. Report blocking issues only.
-    trust: ask
 x-oridag-layout:
   st_design: { x: 80, y: 120 }
   st_impl: { x: 360, y: 120 }
@@ -121,7 +120,7 @@ export default workflow("Design → implement → review", {
       outputs: { design: "file" } });
     const impl = s.step("st_impl", { harness: "codex", inputs: { design: design.out.design }, outputs: { commit: "git_commit" },
       prompt: ({ artifacts }) => `Implement ${artifacts.design.locator}` });
-    s.step("st_review", { harness: "kiro", inputs: { commit: impl.out.commit }, trust: "ask", prompt: "Review…" });
+    s.step("st_review", { harness: "kiro", inputs: { commit: impl.out.commit }, prompt: "Review…" });
   },
 });
 // oridag workflow import ./wf.ts  → compiles to canonical JSON → same validator
@@ -151,19 +150,21 @@ Canvas flow: dragging a connection from Design's `design` output port to Impleme
 
 - **Multiple parents**: inputs are explicitly named per binding, so there is no implicit merge. Two parents that produce the same output name are disambiguated by `from`.
 - **Inaccessible or changed references**: at bind time (before dispatch) the daemon re-checks `file` digests and `git_commit` existence. On mismatch the result is `failed_inputs` with the reason (`missing`, `digest_changed`, `expired`). `url` artifacts are not checked (mutable, external) and are labelled "unverified external reference".
-- **Trigger data** is an explicit input `trigger.<field>`, validated against the trigger's input schema; maximum payload 256 KiB (webhook) [R]. Stored as a blob with a digest. Prompt interpolation of trigger data is wrapped in a delimited, labelled block ("untrusted input") [R].
+- **Trigger data** is an explicit input `trigger.<field>`, validated against the trigger's input schema; maximum 256 KiB [R]. Stored as a blob with a digest. Trigger inputs come from the user (manual form/CLI) in MVP.
 - **Scope**: content artifacts live in Oridag's data dir. Locators outside it are references only, and Oridag never deletes user files. Retention applies only to Oridag-owned blobs.
-- **Untrusted** [S]: artifact contents and trigger payloads are data. Oridag never executes them, and the threat model (04) treats them as prompt-injection vectors.
+- **Untrusted** [S]: artifact contents and trigger inputs are data. Oridag never executes them, and the threat model (04) treats them as prompt-injection vectors.
 
 ## 3. Triggers [R]
 
-| | Manual | Schedule | Webhook |
-|---|---|---|---|
-| Admission input | UI form generated from the input schema; CLI `--input k=v` / `--input-file` | none (or static inputs) | mapped from JSON body via `mapping: {ticket: "$.issue.key"}` (JSONPath subset) |
-| Dedupe key | client-generated request ID (protects double-clicks) | `trigger_id + scheduled_fire_time` | header named in config (e.g. `X-GitHub-Delivery`), else body digest |
-| Disabled workflow | allowed by default, with a warning (D-09) | not admitted, receipt `disabled` | `409` + receipt `disabled` |
-| Busy (step capacity full) | admitted; queues | per `overlap`: `allow` (queue), `skip_if_running`, `queue` (at most 1 pending) | admitted; queues (with backlog limit, below) |
-| Revision bound | revision current **at admission** | same | same |
+MVP has **manual and schedule triggers only** (owner decision 2026-12-08). Webhooks are deferred: the daemon runs on the user's machine, so receiving events from cloud services needs a tunnel or ingress design, which is a future feature (D-10). The trigger model keeps `type` open so webhooks can be added without a schema break.
+
+| | Manual | Schedule |
+|---|---|---|
+| Admission input | UI form generated from the input schema; CLI `--input k=v` / `--input-file` | none (or static inputs) |
+| Dedupe key | client-generated request ID (protects double-clicks and CLI retries) | `trigger_id + scheduled_fire_time` |
+| Disabled workflow | allowed by default, with a warning (D-09) | not admitted, receipt `disabled` |
+| Busy (step capacity full) | admitted; queues | per `overlap`: `allow` (queue), `skip_if_running`, `queue` (at most 1 pending) |
+| Revision bound | revision current **at admission** | same |
 
 ### 3.1 Schedules
 - Cron (5-field) + IANA `timezone` (required; default = system zone at creation, stored explicitly).
@@ -171,11 +172,8 @@ Canvas flow: dragging a connection from Design's `design` output port to Impleme
 - Next-fire computation is persisted (`next_fire_at`), so restarts do not recompute from "now".
 - **Misfire** (daemon down, machine asleep): `skip` | `run_once` (default: one catch-up run with `misfired: true`) | `run_all` (bounded by `max`, default 3).
 
-### 3.2 Webhooks
-- A separate listener `127.0.0.1:<port>` (default off; enabled per workflow). External reachability needs a user-run tunnel or reverse proxy. A hosted ingress is out of MVP scope (D-10).
-- Auth: HMAC-SHA256 over the raw body with a per-trigger secret (stored in the OS keychain via a secret reference). Constant-time compare. Timestamp header ±5 min to resist replay, where the sender supports it. Unsigned webhooks are allowed only with an explicit `auth: none` and a loud badge.
-- Limits: body ≤ 256 KiB, 30 requests/min per trigger (token bucket), backlog ≤ 100 pending runs per workflow. Over the limit → `429` with a receipt.
-- Responses: `202 {triggerEventId, runId?}`, `200 {duplicate: true, runId}` for a dedupe hit, `4xx` for invalid input or signature (receipt recorded without the body when the signature fails).
+### 3.2 Webhooks (post-MVP)
+Deferred. Design notes kept for the future iteration: separate loopback listener, per-trigger HMAC secret in the OS keychain, delivery-ID dedupe, body/rate/backlog limits, payload mapping into declared inputs, and a decision on how external senders reach the machine (user tunnel, bundled tunnel, or hosted relay).
 
 ## 4. Already-admitted work on changes [R]
 - Editing a workflow does not affect admitted runs (pinned revision) [S].

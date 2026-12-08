@@ -12,15 +12,16 @@ Labels: **[S]** settled in the handoff (preserved), **[V]** verified evidence, *
 | A-04 | Per-step concurrency, default 1; eligible instances queue | [S] | handoff §5 |
 | A-05 | Single per-user daemon owns scheduling and persistence; survives UI close | [S] objective, [R] shape | handoff §6 |
 | A-06 | Oridag stores no provider credentials; harness owns MCP, sandbox, native permissions | [S] | handoff §7 |
-| A-07 | **Daemon and SDK in TypeScript on Node.js** (single language with Electron, ACP TS SDK `@agentclientprotocol/sdk` 2.12.x [V npm]) | [R] | reuse; one schema package |
+| A-07 | **Daemon and SDK in TypeScript on Node.js** (single language with Electron and the shared schema package) | [R] | reuse; one schema package |
 | A-08 | **SQLite (WAL) is the authoritative store**; large logs and artifacts live on the filesystem, referenced by digest | [R] | §6 |
 | A-09 | **Client API: versioned HTTP + SSE over a Unix domain socket / Windows named pipe**; optional loopback TCP with a bearer token only for the future browser UI | [R] | §8; D-11 |
-| A-10 | **Claude Code via native CLI**, Codex and Kiro via the generic ACP client | [R] conflicts with settled ACP preference for Claude | 01 §1; D-01 |
+| A-10 | **Every harness is driven through its own CLI** (Claude `claude -p`, Codex `codex exec`, Kiro `kiro-cli chat --no-interactive`); no ACP client in MVP | **Owner decision 2026-12-08** (replaces the settled "prefer ACP" rule) | 01 §3; D-01, D-02 |
 | A-11 | Workflow definitions are daemon-owned; YAML is import/export with semantic round-trip | [R] | D-05 |
 | A-12 | Promotion control = **step admission hold** (freeze admission; running attempts continue); edge-level controls deferred | [R] | §5.4; D-06 |
 | A-13 | OS service manager supervises the daemon (launchd LaunchAgent / systemd user unit / Windows per-user Scheduled Task); Electron is a fallback launcher only | [R] | §7; D-12 |
 | A-14 | Dispatch intent persisted before spawn; attempts carry a fencing epoch; process ownership is verified by (pid, start time, launch nonce), never pid alone | [R] | §7.3 |
-| A-15 | Webhook-triggered runs default to a **restricted trust profile**, not trust-all | [R] diverges from the user's trust-all preference only for external triggers | 04 §3; D-08 |
+| A-15 | **Trust-all (no approvals) is the default for every run.** A run halts in `awaiting_intervention` only when the harness itself still asks (guardrails, managed policy, protected actions) | **Owner decision 2026-12-08** | 04 §3; D-08 |
+| A-16 | **No webhook triggers in MVP**: manual and schedule only. Webhooks are a future feature (needs ingress/tunnel design) | **Owner decision 2026-12-08** | D-10 |
 
 ## 2. Component boundaries
 
@@ -35,7 +36,7 @@ flowchart LR
   subgraph Daemon["oridagd (per user)"]
     API[API server<br/>HTTP+SSE on UDS/pipe]
     WF[Workflow service<br/>definitions, revisions, validation]
-    TRG[Trigger service<br/>manual, cron, webhook ingress]
+    TRG[Trigger service<br/>manual, schedule]
     SCH[Scheduler<br/>dependency + capacity + holds]
     EXE[Executor<br/>attempt lifecycle, process supervision]
     INT[Intervention service]
@@ -47,14 +48,15 @@ flowchart LR
   end
   subgraph Harnesses
     CC[claude CLI]
-    ACP[ACP agents<br/>codex-acp, kiro-cli acp, ...]
+    CX[codex exec]
+    KR[kiro-cli chat]
   end
   UI <--> MAIN <--> API
   CLI --> API
   SDK --> API
   API --> WF & TRG & SCH & INT & EVT
   TRG --> SCH --> EXE --> ADP
-  ADP --> CC & ACP
+  ADP --> CC & CX & KR
   ADP --> INT
   EXE --> ART
   WF & TRG & SCH & EXE & INT & ART --> DB
@@ -64,7 +66,7 @@ flowchart LR
 ```
 
 Boundary rules [R]:
-- **Scheduler knows nothing about ACP or CLIs** [S]. It sees `StepRun` readiness, capacity and holds only.
+- **Scheduler knows nothing about harness CLIs** [S]. It sees `StepRun` readiness, capacity and holds only.
 - **Adapters know nothing about workflows.** They receive `AttemptSpec {cwd, prompt, policy, inputs manifest path, sessionRef?}` and emit normalized `AdapterEvent`s.
 - **Renderer has no Node integration** (`contextIsolation: true`, `sandbox: true`). Main exposes a typed, allow-listed preload API that forwards to the daemon socket.
 - **One writer.** Only the daemon writes the DB. The CLI and UI never open SQLite directly.
@@ -251,7 +253,7 @@ SQLite in WAL mode, `synchronous=NORMAL` (FULL for state-transition transactions
 ```sql
 workflow(id PK, name, enabled, current_rev_id, draft_json, created_at, updated_at, deleted_at)
 workflow_revision(id PK, workflow_id FK, seq, content_hash UNIQUE, canonical_json, layout_json, created_at, source{editor|yaml|sdk})
-trigger(id PK, workflow_id, kind{manual|schedule|webhook}, enabled, config_json, secret_ref)
+trigger(id PK, workflow_id, kind{manual|schedule}, enabled, config_json)  -- webhook added post-MVP
 trigger_event(id PK, trigger_id, received_at, dedupe_key, payload_ref, payload_digest, decision{admitted|rejected|duplicate|disabled|invalid}, run_id NULL, UNIQUE(trigger_id, dedupe_key))
 run(id PK, workflow_id, revision_id, trigger_event_id, parent_run_id, status, status_reason, created_at, ended_at)  -- INDEX(workflow_id, created_at DESC, id)
 step_run(id PK, run_id, step_id, status, reason, ready_at, succeeded_attempt_id, UNIQUE(run_id, step_id))
@@ -282,7 +284,7 @@ setting(key PK, value_json)
 | Supervisor | macOS: LaunchAgent `KeepAlive={SuccessfulExit:false}`, `ThrottleInterval=10`. Linux: systemd user unit `Restart=on-failure`, `RestartSec=2s`, `StartLimitIntervalSec=300`, `StartLimitBurst=5`. Windows: per-user Scheduled Task at logon with restart-on-failure (3 tries, 1 min) [I; D-12]. **Only one supervisor**: when the service is installed, Electron never spawns the daemon, it only connects. |
 | Restart storm guard | The daemon also keeps a `crash_ledger` (timestamps) on disk. More than 5 unclean starts in 10 min puts it in **safe mode**: API up, scheduler off, banner "Oridag paused after repeated crashes", no automatic dispatch until the user clicks Resume. This bounds loops even if the supervisor config is wrong. |
 | Readiness | Socket accepts → `GET /v1/health` returns `{state: starting|recovering|ready|degraded|safe_mode}`. The UI shows connection state [S]. |
-| Shutdown | SIGTERM: stop claiming, stop accepting webhooks, terminate attempt process groups gracefully (10 s grace), then mark them `interrupted`. Provider processes never outlive the daemon, so no unsupervised work runs, flush, release the lock. |
+| Shutdown | SIGTERM: stop claiming, stop schedule admission, terminate attempt process groups gracefully (10 s grace), then mark them `interrupted`. Provider processes never outlive the daemon, so no unsupervised work runs, flush, release the lock. |
 | Upgrade | The new binary is installed side by side; `oridag service restart`; migrations run under the lock; downgrade is refused if `user_version` is newer. |
 | Uninstall | Stop the service, remove the unit/plist/task, optionally keep data. |
 | Sleep/reboot | Reboot = crash path (§7.3). Sleep: missed schedules are handled by the misfire policy (03 §4). |
@@ -368,7 +370,7 @@ sequenceDiagram
 
 ```ts
 interface HarnessAdapter {
-  id: string;                      // "claude-cli", "acp:codex", "acp:kiro"
+  id: string;                      // "claude-cli", "codex-cli", "kiro-cli"
   detect(): Promise<Detection>;    // installed?, version, path, inRange, signedIn (via vendor status cmd)
   capabilities(v: string): Caps;   // static table per tested version + runtime negotiation
   start(spec: AttemptSpec, sink: EventSink, signal: AbortSignal): Promise<AttemptHandle>;
@@ -383,11 +385,22 @@ type AdapterEvent = { seq; ts; kind: "text"|"thought"|"tool_call"|"tool_update"|
 
 - Event IDs: adapter-local monotonic `seq` plus `(attemptId, epoch)`; the daemon assigns the global `event.seq`.
 - Timeouts: `startupTimeout` 60 s (initialize plus session), `idleTimeout` per step (default 30 min of no events → `exited_error(idle)`), `stepTimeout` hard limit.
-- Unsupported capability → explicit fallback shown in the UI: no approvals → step must run with a trust profile or it is refused at validation; no resume → "Retry fresh" only; nativeOpen → "Open in terminal" button that runs the vendor's resume command.
+- Unsupported capability → explicit fallback shown in the UI: no approval channel → a harness approval request ends the attempt as `tool_denied` with an "Open in terminal" action (see §9.4); no resume → "Retry fresh" only; nativeOpen → "Open in terminal" button that runs the vendor's resume command.
 - Errors are classified: `auth_required`, `not_installed`, `version_unsupported`, `rate_limited`, `provider_error`, `tool_denied`, `timeout`, `canceled`, `crashed`. Provider diagnostics are kept (redacted) for the inspector.
 
 ### 9.1 Claude native adapter specifics [R]
 `claude -p --input-format stream-json --output-format stream-json --verbose --session-id <uuid> --permission-mode <m> --setting-sources user,project,local [--permission-prompt-tool mcp__oridag__approve --mcp-config <oridag-approval-server.json>]`, cwd = step workingDirectory. Oridag's approval MCP server is a tiny stdio server, spawned by the CLI, that relays to the daemon socket with the attempt nonce. Set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` per step timeout [V headless doc: 10-minute idle cap on background work]. Native open: `claude --resume <uuid>` in cwd.
 
-### 9.2 ACP adapter specifics [R]
-JSON-RPC over stdio using `@agentclientprotocol/sdk`; request `protocolVersion: 1` (v2 is "Preview… not frozen" [V migration.md]); per-agent quirks table (Kiro date-string version). Client capabilities advertised: no fs/terminal (agents use their own tools), `elicitation.form` (when the inspector supports it), no `session.cursors`. MCP servers passed in `session/new` = [] (harness keeps its own config [S]) unless D-03 adds an Oridag artifact MCP server.
+### 9.2 Codex CLI adapter specifics [R]
+`codex exec --json --cd <workingDirectory> --dangerously-bypass-approvals-and-sandbox "<prompt>"` (trust-all default; D-08). Follow-up / resume: `codex exec resume <thread_id> --json "<turn>"`. The first JSONL event is `thread.started {thread_id}` ("Can be used to resume the thread later") [V `codex-rs/exec/src/exec_events.rs`]; then `turn.started`, `item.started|updated|completed`, `turn.completed|failed`, `error`. Structured final output: `--output-schema <file>` and `-o <file>` [V help]. Do **not** pass `--trust` automatically (it persists project trust incl. MCP outside the sandbox [V help]). Native open: `codex resume <thread_id>` in cwd [I].
+**Approvals:** `codex exec` "immediately rejects approval requests it receives" [V source]. Under bypass mode requests should be rare, but when one happens the attempt cannot halt and wait: it surfaces as a rejected action. Handling options are in D-19.
+
+### 9.3 Kiro CLI adapter specifics [R, weakest evidence]
+`kiro-cli chat --no-interactive --trust-all-tools "<prompt>"` in cwd [V vendored Kiro docs in KiroCrew: `--no-interactive`, `--trust-all-tools` "approves calls that would otherwise prompt; deny rules still apply"]. Resume: `kiro-cli chat --no-interactive --resume-id <id>` [V `--resume-id`; combination with `--no-interactive` I]. Sessions are UUIDs in `~/.kiro/sessions/cli/` [V]. **[U] Not found in any source reachable from this research:** a structured/JSON output mode for `--no-interactive`, how the session ID is reported for a headless run, and what happens to an approval request in headless mode. Fallback if there is no structured output: treat stdout as plain text, capture the session ID by diffing `~/.kiro/sessions/cli/` before/after launch (fragile with concurrency 1+ in the same directory), and mark the Kiro route "basic" in the UI (no tool-call view, no in-app approvals). Set `KIRO_CHAT_LOG_FILE` per attempt (default log is one shared file per machine) [V KiroCrew]. Native open: `kiro-cli chat --resume-id <id>` [V].
+
+### 9.4 What "halts on awaiting approval" means per CLI route [R]
+| Route | Harness still asks under trust-all? | Can the run halt and wait for the user? |
+|---|---|---|
+| Claude `claude -p --permission-mode bypassPermissions` | Possible (managed policy, protected paths; exact set [U] until M6) | **Yes**: `--permission-prompt-tool` relays the request to Oridag; the step shows "Waiting for approval" until answered or `interventionTimeout` |
+| Codex `codex exec --dangerously-bypass-approvals-and-sandbox` | Rare; managed `prompt-user` rules can still require a human [V app-server README] | **No**: exec rejects at once. The step continues or fails per the agent's reaction; Oridag records `tool_denied` and offers "Open in terminal" (D-19) |
+| Kiro `kiro-cli chat --no-interactive --trust-all-tools` | Deny rules still apply [V]; prompts [U] | [U] until M6 |

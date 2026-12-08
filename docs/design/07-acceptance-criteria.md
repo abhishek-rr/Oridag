@@ -39,13 +39,12 @@ The design is accepted when each scenario below has a traced answer in the desig
 ## D. Triggers and inputs
 | # | Scenario | Expected |
 |---|---|---|
-| D1 | **Duplicated delivery** (same delivery ID twice) | One run; second response `200 duplicate` with the same runId; both receipts recorded |
-| D2 | Bad signature | 401; receipt without body; no run |
-| D3 | Webhook flood | 429 beyond limits; backlog cap enforced |
-| D4 | Disabled workflow: schedule fire / webhook / manual | not admitted / 409 / admitted with a warning (D-09) |
+| D1 | **Duplicated admission** (double-click Run, CLI retry with the same request ID) | One run; second response returns the same runId |
+| D3 | Schedule fires while the previous run is still active | `overlap` policy applied (allow / skip_if_running / queue) |
+| D4 | Disabled workflow: schedule fire / manual | not admitted / admitted with a warning (D-09) |
 | D5 | Edit workflow while runs are admitted | Admitted runs keep their revision; new admissions use the new one |
 | D6 | DST spring-forward and fall-back schedule | Fires once at the documented instants |
-| D7 | Trigger payload over size limit or failing schema | 413 / 422; no run |
+| D7 | Manual inputs over size limit or failing schema | 413 / 422; no run |
 
 ## E. Definitions and API
 | # | Scenario | Expected |
@@ -66,13 +65,14 @@ The design is accepted when each scenario below has a traced answer in the desig
 | F3 | **Partial external failure**: provider rate limit or 5xx mid-run | Classified `rate_limited`/`provider_error`; retry policy with backoff; diagnostics kept |
 | F4 | **Partial external failure**: step succeeded but its required artifact reference is inaccessible at bind time (file changed, commit gone) | Downstream `failed_inputs` with the reason; upstream success stands; user can rerun the upstream |
 | F5 | Cancel mid-tool-call | Process tree gone ≤ 10 s; attempt `canceled`; no orphan in `ps` |
-| F6 | Unsupported capability requested (e.g. `trust: ask` on `codex exec`) | Validation error naming the route and alternatives |
+| F6 | Codex rejects an approval under `codex exec` | `tool_denied` recorded; step outcome follows the agent; inspector offers Retry / Open in terminal (D-19) |
 | F7 | Native handoff | "Open in terminal" runs the vendor resume command; attempt marked `handed_off` (D-15) |
+| F8 | Claude halts on an approval under bypass mode | Step `awaiting_intervention`; run waits; answering resumes it; timeout per policy |
 
 ## G. Security
 | # | Scenario | Expected |
 |---|---|---|
-| G1 | Imported workflow with schedule + trusted | Lands disabled; review screen highlights trust and schedule |
+| G1 | Imported workflow with a schedule | Lands disabled; review screen highlights schedule, paths and prompts |
 | G2 | Another OS user connects to the socket | Refused (permissions / peer uid) |
 | G3 | Renderer receives HTML/script in agent output | Rendered inert |
 | G4 | Token-like strings in tool output | Redacted in persisted logs and exports |
