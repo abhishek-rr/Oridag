@@ -8,6 +8,7 @@
 |---|---|
 | **[DESIGN.md](DESIGN.md)** | **Consolidated design v1.0: start here** |
 | **[Implementation plan](../plan/IMPLEMENTATION_PLAN.md)** | **Staged plan S0–S9 with dependencies, tests, rollback and exit criteria** |
+| [08 · Task primitive](08-task-primitive.md) | Shared `TASK.md` per run: seeding, per-attempt copies, merge, versions, optional declared outputs |
 | [01 · Provider evidence matrix](01-provider-evidence-matrix.md) | Sources and versions, capability matrix, MVP route per provider, wrong-choice implications, what needs the owner's account, manual verification protocol |
 | [02 · Architecture](02-architecture.md) | Decision register, component boundaries, domain model, run/step/attempt/intervention state machines, scheduler and promotion, persistence sketch, daemon lifecycle, recovery and dispatch sequences, API/CLI, adapter contract |
 | [03 · Schema, artifacts, triggers](03-workflow-schema-artifacts-triggers.md) | Draft schema with YAML, SDK and canvas examples, validation, revisions, artifact contract, trigger semantics |

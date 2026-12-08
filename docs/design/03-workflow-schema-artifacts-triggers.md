@@ -135,6 +135,8 @@ Canvas flow: dragging a connection from Design's `design` output port to Impleme
 
 ## 2. Artifact contract [R]
 
+> **Superseded 2026-12-08 by the Task primitive ([08](08-task-primitive.md)).** Artifacts are files in the run's Task `artifacts/` folder, optionally declared as required outputs. The manifest/outputs-dir mechanism below is kept for reference only.
+
 - **Mechanism**: each attempt gets `ORIDAG_INPUTS` (path to a read-only JSON manifest of resolved inputs) and `ORIDAG_OUTPUTS` (a writable directory) in its environment, plus the same information in the prompt preamble (agents read prompts more reliably than env vars). For each declared output the agent writes `$ORIDAG_OUTPUTS/<name>.json` = `{locator, kind?, note?}` or a file/dir `<name>` for content outputs.
 - **Commit** happens on attempt exit (success path). The daemon reads the outputs directory, validates against declared kinds and schemas, computes digests where feasible (files/dirs: sha256 tree; git_commit: resolves the SHA and verifies it exists in the repo at `workingDirectory`; url: stored as-is with `mutable: true`), copies content outputs into the blob store, and writes immutable `artifact` rows in the same transaction as `attempt → exited_ok`.
 - **Missing required output** → the attempt is `exited_error(missing_output)` and normal retry applies. The inspector names the missing output.

@@ -100,7 +100,7 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
   - `claude-cli` adapter: detect via `claude --version` and `claude auth status --json`, tested version range, launch line per DESIGN §3.1, stream-json parser mapped to normalized events, multi-turn over stdin, cancel, and `--session-id` chosen before launch.
   - Approval relay: a tiny stdio MCP server (`mcp__oridag__approve`) launched by the CLI. It authenticates to the daemon with the attempt nonce and turns requests into interventions.
   - Intervention service: open → sending → acknowledged → resolved, plus expired and orphaned; responses bound to (attempt, epoch, request, nonce).
-  - `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` aligned with step timeouts.
+  - `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` aligned with step timeouts; the Task folder passed with `--add-dir`.
   - "Open in terminal" command for `claude --resume`.
 - **Depends on:** S1.
 - **Gate:** check **V1** on the owner's machine before the exit review.
@@ -115,21 +115,22 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
   - V1 results recorded in the evidence doc.
   - Manual protocol M1–M7 recorded for Claude.
 
-### S3 DAG scheduler + artifacts (L)
+### S3 DAG scheduler + Task (L)
 - **Deliverables**
   - Scheduler: `dependsOn` resolution, ready queue ordered oldest first, claim-in-one-transaction, per-step and global capacity, per-harness ceiling, limit changes without preemption.
   - Holds (step and run scope), run pause and resume, retry with backoff, and retry with edited config (override revision recorded).
   - Blocked propagation from failed parents, and terminal-state computation for runs.
-  - Artifact service: `ORIDAG_INPUTS` manifest and `ORIDAG_OUTPUTS` directory, output commit on exit, digests, git commit resolution, symlink rejection, bind-time recheck leading to `failed_inputs`, blob store with reference-counted garbage collection.
-  - Prompt templating: `${inputs.*}` and `${artifacts.*}`.
+  - Task service ([08](../design/08-task-primitive.md)): seed `TASK.md`, per-attempt copies (copy-on-write where available), three-way merge on every attempt end (`git merge-file` semantics), failed/interrupted callouts, conflict fallback, version history in the blob store, symlink dropping, 1 MiB soft cap.
+  - Optional declared outputs: required-file check, digests, bind-time recheck leading to `failed_inputs`.
+  - Prompt preamble builder (inline `TASK.md` under 16 KiB, convention text) and templating of `${inputs.*}`.
 - **Depends on:** S1. It can use the fake harness only.
 - **Tests**
   - Property tests: random DAGs and capacities, checking invariants (never more than the limit, no starvation, deterministic order, every run reaches a terminal state).
   - Scenario tests A1–A8.
-  - F4 (artifact inaccessible at bind time) and G5 (symlink escape).
+  - Task scenarios T1–T5, T7, T8; F4 (declared artifact changed at bind time) and G5 (symlink escape).
   - Intervention timeout B4, slot held vs released (D-04).
 - **Migration/rollback:** adds columns and tables through migration 2; migrations are tested forward on a database copied from S1.
-- **Exit criteria:** A1–A8, B4, F4 and G5 pass; property tests run 10k cases in CI nightly with no failures.
+- **Exit criteria:** A1–A8, B4, T1–T5, T7, T8, F4 and G5 pass; property tests run 10k cases in CI nightly with no failures.
 
 ### S4 Daemon lifecycle + recovery (L)
 - **Deliverables**
@@ -143,12 +144,12 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
 - **Depends on:** S2, S3.
 - **Gate:** check **V4** (keychain credentials from service context) on macOS and Linux.
 - **Tests**
-  - Chaos tests with the fake harness: kill -9 the daemon at each of the claim, spawn, running and waiting points (C2); crash loop (C3); second instance (C4); stale epoch report (C5); PID reuse with a recycled pid and a different start time (C6); UI closed mid-run (C1).
+  - Chaos tests with the fake harness, including T6 (attempt Task copy merged as interrupted after a crash): kill -9 the daemon at each of the claim, spawn, running and waiting points (C2); crash loop (C3); second instance (C4); stale epoch report (C5); PID reuse with a recycled pid and a different start time (C6); UI closed mid-run (C1).
   - Real-service tests on CI runners: systemd user unit (Linux); launchd LaunchAgent (macOS).
 - **Migration/rollback:** service files versioned. `oridag service uninstall` restores the pre-install state, and the data directory is kept unless the user removes it.
 - **Exit criteria:**
   - C1–C7 pass.
-  - No orphan processes after 100 randomized chaos iterations.
+  - No orphan processes after 100 randomized chaos iterations; T6 (Task copy merged after a crash).
   - Safe mode verified with a deliberately crashing build.
   - V4 recorded.
 
@@ -181,7 +182,8 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
   - Connection badge and reconnect with SSE cursor.
   - Runs pane (grouped, newest 3), history page (filters, keyset pagination), pending-approval indicator.
   - Run canvas from the revision snapshot, with accessible status labels and queue explanations.
-  - Step inspector (Overview, Session, Artifacts), approval card with text states, Retry / Retry with edited config / Open in terminal.
+  - Task tab (rendered `TASK.md`, artifacts, version timeline with diffs, restore, Add note).
+  - Step inspector (Overview, Session, Artifacts, "what this step saw / changed"), approval card with text states, Retry / Retry with edited config / Open in terminal.
   - Onboarding: service install with consent, harness detection cards, install command with consent, sign-in through the user's terminal, template workflow.
   - Settings: defaults, harnesses, retention, service status, diagnostics.
 - **Depends on:** the S1 API, now frozen. It shows real data as S2–S5 land.
