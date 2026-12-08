@@ -58,13 +58,13 @@ function Inner({ steps, selected, onSelect, layout, onLayout, editable }: GraphP
     id: `${d}->${s.id}`, source: d, target: s.id, animated: s.status === "running", type: "smoothstep",
   }))), [steps]);
   const rf = useReactFlow();
-  useEffect(() => { const t = setTimeout(() => rf.fitView({ padding: 0.25, maxZoom: 1.1, duration: 200 }), 30); return () => clearTimeout(t); }, [steps.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = setTimeout(() => rf.fitView({ padding: 0.2, maxZoom: 1.25, duration: 200 }), 30); return () => clearTimeout(t); }, [steps.length]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <ReactFlow
       nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
       onNodeClick={(_, n) => onSelect?.(n.id)} onPaneClick={() => onSelect?.(null)}
       onNodeDragStop={() => onLayout?.(Object.fromEntries(rf.getNodes().map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])))}
-      fitView fitViewOptions={{ padding: 0.25, maxZoom: 1.1 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
+      fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.25 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
       nodesConnectable={false} elementsSelectable={false}
     >
       <Background gap={20} size={1} color="var(--line)" />
