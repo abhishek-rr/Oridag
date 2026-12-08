@@ -1,0 +1,21 @@
+{
+  "name": "oridag",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Define, run and inspect local workflows of coding-agent steps.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "pnpm -r --filter ./packages/** run build",
+    "test": "vitest run",
+    "typecheck": "pnpm -r run typecheck",
+    "dev:daemon": "node packages/daemon/dist/main.js",
+    "dev:ui": "pnpm --filter @oridag/ui dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0",
+    "@types/node": "^22.10.0"
+  }
+}
