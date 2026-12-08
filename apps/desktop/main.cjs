@@ -1,0 +1,99 @@
+// Oridag desktop shell. The renderer is sandboxed and talks to the daemon only through the
+// oridag:// protocol, which serves the UI and proxies /v1 to the daemon's Unix socket.
+const { app, BrowserWindow, protocol, shell, Menu, dialog } = require("electron");
+const { spawn } = require("node:child_process");
+const http = require("node:http");
+const net = require("node:net");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { Readable } = require("node:stream");
+
+const dataDir = process.env.ORIDAG_HOME || (process.platform === "darwin"
+  ? path.join(os.homedir(), "Library", "Application Support", "Oridag")
+  : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "oridag"));
+const socket = process.env.ORIDAG_SOCKET || path.join(dataDir, "oridagd.sock");
+const uiDist = process.env.ORIDAG_UI_DIST || path.join(__dirname, "node_modules", "@oridag", "ui", "dist");
+const daemonMain = path.join(path.join(__dirname, "node_modules", "@oridag", "daemon"), "dist", "main.js");
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
+
+protocol.registerSchemesAsPrivileged([{ scheme: "oridag", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: false } }]);
+
+function probe() {
+  return new Promise((resolve) => {
+    const s = net.connect(socket);
+    s.once("connect", () => { s.destroy(); resolve(true); });
+    s.once("error", () => resolve(false));
+  });
+}
+
+/** Start the daemon if neither the login service nor a previous launch already did. */
+async function ensureDaemon() {
+  if (await probe()) return true;
+  fs.mkdirSync(path.join(dataDir, "logs"), { recursive: true, mode: 0o700 });
+  const log = fs.openSync(path.join(dataDir, "logs", "daemon.log"), "a", 0o600);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const nodeOk = major > 22 || (major === 22 && minor >= 13);
+  const child = spawn(nodeOk ? process.execPath : "node", [daemonMain, "--data-dir", dataDir], {
+    detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...(nodeOk ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+  });
+  child.unref();
+  for (let i = 0; i < 80; i++) { await new Promise((r) => setTimeout(r, 100)); if (await probe()) return true; }
+  return false;
+}
+
+function proxy(request) {
+  const url = new URL(request.url);
+  return new Promise((resolve) => {
+    const headers = {};
+    request.headers.forEach((v, k) => { if (!["host", "origin", "referer", "cookie"].includes(k)) headers[k] = v; });
+    const up = http.request({ socketPath: socket, path: url.pathname + url.search, method: request.method, headers }, (res) => {
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined && k !== "content-length" && k !== "connection") h.set(k, Array.isArray(v) ? v.join(", ") : String(v));
+      resolve(new Response(Readable.toWeb(res), { status: res.statusCode, headers: h }));
+    });
+    up.on("error", () => resolve(new Response(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } }), { status: 502, headers: { "content-type": "application/json" } })));
+    if (request.body) request.arrayBuffer().then((b) => { up.end(Buffer.from(b)); });
+    else up.end();
+  });
+}
+
+function serveFile(pathname) {
+  let p = path.normalize(path.join(uiDist, decodeURIComponent(pathname)));
+  if (!p.startsWith(path.normalize(uiDist))) return new Response("bad path", { status: 400 });
+  if (!fs.existsSync(p) || fs.statSync(p).isDirectory()) p = path.join(uiDist, "index.html");
+  return new Response(fs.readFileSync(p), { headers: {
+    "content-type": MIME[path.extname(p)] || "application/octet-stream",
+    "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:",
+  } });
+}
+
+async function createWindow() {
+  const win = new BrowserWindow({
+    width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false, title: "Oridag",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    backgroundColor: "#fbfbfc",
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false },
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
+  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("oridag://app/")) e.preventDefault(); });
+  win.once("ready-to-show", () => win.show());
+  await win.loadURL("oridag://app/index.html#/runs");
+  return win;
+}
+
+app.whenReady().then(async () => {
+  protocol.handle("oridag", (request) => {
+    const url = new URL(request.url);
+    if (url.host !== "app") return new Response("not found", { status: 404 });
+    return url.pathname.startsWith("/v1/") ? proxy(request) : serveFile(url.pathname);
+  });
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+  const ok = await ensureDaemon();
+  if (!ok) dialog.showErrorBox("Oridag", `The Oridag daemon did not start. See ${path.join(dataDir, "logs", "daemon.log")}.`);
+  await createWindow();
+  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow(); });
+});
+
+// Closing the window leaves the daemon running, so workflows keep going.
+app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

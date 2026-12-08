@@ -1,0 +1,10 @@
+{
+  "name": "@oridag/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Oridag desktop app (Electron shell around the web UI)",
+  "main": "main.cjs",
+  "scripts": { "start": "electron ." },
+  "dependencies": { "@oridag/daemon": "workspace:*", "@oridag/ui": "workspace:*" },
+  "devDependencies": { "electron": "^39.0.0" }
+}
