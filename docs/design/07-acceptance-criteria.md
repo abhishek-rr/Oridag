@@ -68,6 +68,7 @@ The design is accepted when each scenario below has a traced answer in the desig
 | F6 | Codex raises an approval under `agent-full-access` | Step `awaiting_intervention`; answering via Oridag resumes the Codex turn |
 | F7 | Native handoff | "Open in terminal" runs the vendor resume command; attempt marked `handed_off` (D-15) |
 | F8 | Claude halts on an approval under bypass mode | Step `awaiting_intervention`; run waits; answering resumes it; timeout per policy |
+| F9 | Kiro basic route run | Plain-text output shown in the Session tab; session ID captured from `~/.kiro/sessions/cli/` (concurrency 1 per working dir); "Open in terminal" runs `kiro-cli chat --resume-id <id>` |
 
 ## G. Security
 | # | Scenario | Expected |

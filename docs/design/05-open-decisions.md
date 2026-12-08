@@ -24,7 +24,7 @@ Each item gives options, a recommendation where evidence supports one, and what 
 | D-18 | Licence / bundling | — | Never bundle or modify provider CLIs; install on demand with consent | | |
 
 | **D-19** ✅ | Codex approvals | — | **Accepted 2026-12-08: use codex-acp** (options compared: exec + bypass, exec + `--approve-for-me` AI reviewer, exec + sandbox/never, codex-acp, raw app-server) | only codex-acp and the experimental app-server let a run halt and wait for the user | |
-| **D-20** | Kiro headless output and session ID | A. Accept plain-text output + session-dir diff for the ID ("basic" route). B. Wait for M1/M6 on the owner's machine before committing Kiro to MVP | **B**, then A if no structured mode exists | no JSON output mode or headless session-ID report found in reachable sources [U] | A ships Kiro with no tool-call view and fragile ID capture |
+| **D-20** ✅ | Kiro route | — | **Accepted 2026-12-08: CLI, `kiro-cli chat --no-interactive --trust-all-tools`** (compared with `kiro-cli acp` default engine and the retiring v2 engine) | consistent with the CLI default; Amazon's KiroCrew uses `kiro-cli acp` for sessions, recorded as the alternative | Kiro ships as a "basic" route until M1/M6 show otherwise: plain-text output, session ID from the session directory, approval behaviour [U] (a request trust-all cannot approve may fail the step instead of halting) |
 
 ## Decisions needing evidence before approval
 - Vendor policy confirmation before public distribution (Anthropic: legal page contact; OpenAI: auth docs unreachable from research environment).

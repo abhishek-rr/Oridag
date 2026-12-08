@@ -18,7 +18,8 @@
 | Date | Decision |
 |---|---|
 | 2026-12-07 | **D-12** macOS + Linux first; Windows later |
-| 2026-12-08 | **D-01** CLI routes by default: `claude -p`, `kiro-cli chat --no-interactive` |
+| 2026-12-08 | **D-01** CLI routes by default: `claude -p --permission-mode bypassPermissions` |
+| 2026-12-08 | **D-20** Kiro via `kiro-cli chat --no-interactive --trust-all-tools` ("basic" route until verified) |
 | 2026-12-08 | **D-02 / D-19** Codex via the ACP adapter `codex-acp`, so Codex runs can halt and wait on approvals; reuses the user's `~/.codex` login |
 | 2026-12-08 | **D-08** skip approvals by default for every run; a run halts on `awaiting_intervention` only when the harness still asks |
 | 2026-12-08 | **D-10** webhook triggers removed from MVP (manual + schedule only); future feature |
@@ -56,7 +57,7 @@ The handoff's candidate sequence still fits, revised for the decisions above:
 1. Runtime + fake-harness foundations.
 2. First verified provider (**Claude CLI**).
 3. Scheduler + recovery.
-4. **Codex ACP adapter and Kiro CLI adapter** (Kiro scope depends on D-20).
+4. **Codex ACP adapter and Kiro CLI adapter** (Kiro as a "basic" route, D-20).
 5. Desktop/editor + history.
 6. Manual + schedule triggers, `oridag` CLI, hardening.
 

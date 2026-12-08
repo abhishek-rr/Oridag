@@ -88,7 +88,7 @@ Labels: **[V]** verified evidence (primary doc or source read, or CLI output obs
 |---|---|---|---|---|
 | **Claude Code** (onboarding default) | 1 | `claude -p --input-format stream-json --output-format stream-json --verbose --session-id <oridag-uuid> --permission-mode bypassPermissions --permission-prompt-tool mcp__oridag__approve` | Explicitly permitted subscription path; preassigned session ID anchors crash recovery *before* launch; approvals can halt and wait; handoff via `claude --resume` | structured questions [U] |
 | **OpenAI Codex** | 1 | **ACP via `@agentclientprotocol/codex-acp`** (owner decision 2026-12-08, D-19), pinned, `CODEX_PATH` → user's `codex` | Approvals halt and wait; reuses `~/.codex` login [V source]; vendor co-maintained; session load | extra package to pin; bundled-codex version coupling unless `CODEX_PATH` is set |
-| **Kiro CLI** | 1b | `kiro-cli chat --no-interactive --trust-all-tools` + `--resume-id` | Vendor CLI; documented resume ID; trust-all flag [V vendored docs] | structured output, headless session-ID report, approval behaviour all [U] (D-20) |
+| **Kiro CLI** | 1b | `kiro-cli chat --no-interactive --trust-all-tools` + `--resume-id` (owner decision D-20) | Vendor CLI; documented resume ID; trust-all flag [V vendored docs] | "basic" route: structured output, headless session-ID report, approval behaviour all [U]. Alternative on record: `kiro-cli acp` (the route Amazon's KiroCrew uses) |
 | Gemini CLI, Antigravity, Copilot, others | — | out of MVP (D-17) | | |
 
 **[R] Version policy.** Each route carries a tested range (`min`, `lastTested`), the same rule as KiroCrew R-LAU-3. Below `min` is refused with the install command. Above `lastTested` shows one notice and proceeds.
