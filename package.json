@@ -5,17 +5,27 @@
   "description": "Define, run and inspect local workflows of coding-agent steps.",
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
-    "build": "pnpm -r --filter ./packages/** run build",
+    "build": "pnpm --filter @oridag/schema build && pnpm --filter @oridag/daemon build && pnpm --filter @oridag/cli build && pnpm --filter @oridag/ui build",
     "test": "vitest run",
-    "typecheck": "pnpm -r run typecheck",
-    "dev:daemon": "node packages/daemon/dist/main.js",
+    "test:e2e": "node --test packages/ui/e2e/e2e.test.mjs",
+    "typecheck": "pnpm -r --filter ./packages/** run typecheck",
+    "oridag": "node packages/cli/dist/main.js",
+    "desktop": "pnpm --filter @oridag/desktop start",
     "dev:ui": "pnpm --filter @oridag/ui dev"
   },
   "devDependencies": {
     "typescript": "^5.7.0",
     "vitest": "^3.0.0",
     "@types/node": "^22.10.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
   }
 }

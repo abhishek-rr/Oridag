@@ -1,0 +1,18 @@
+# trust: ask makes the harness ask before running tools; each request waits in the Inbox.
+apiVersion: oridag.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: Careful refactor
+defaults:
+  workingDirectory: /path/to/your/project   # change me
+steps:
+  plan:
+    prompt: Propose a refactor plan for the largest module. Write it to artifacts/plan.md; do not edit code.
+    outputs:
+      plan: { file: artifacts/plan.md }
+  refactor:
+    dependsOn: [plan]
+    trust: ask
+    inputs:
+      plan: { from: plan.plan }
+    prompt: Carry out the plan. Run the tests after each change.

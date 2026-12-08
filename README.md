@@ -1,0 +1,191 @@
+# Oridag
+
+Oridag runs **workflows of coding-agent steps** on your own machine. A workflow is a graph (a DAG) of steps. Each step sends one prompt to a coding agent you already use: **Claude Code**, **Codex** or **Kiro**. It uses your existing sign-in. The steps of a run share a **Task**: one `TASK.md` file plus an `artifacts/` folder. Each step reads what earlier steps did and adds its own notes.
+
+A small background service (`oridagd`) does the scheduling, so runs keep going when the window is closed. You can work with it from the desktop app, the web UI or the `oridag` CLI.
+
+```
+design ──► implement (Codex) ──► review (Kiro)
+   └─────► docs (Claude) ─────────┘
+```
+
+## How it works
+
+- **Approvals are skipped by default.** Claude runs with `bypassPermissions`, Codex in `agent-full-access`, and Kiro with `--trust-all-tools`. If a harness still asks for permission, the step pauses and the request waits in the **Inbox** until you allow or deny it.
+- **`trust: ask`** on a step makes the harness ask before it runs tools. This works for Claude and Codex. Kiro can't ask, so validation rejects it there.
+- **Task.** Each attempt works on a private copy of `TASK.md`, and its edits are merged back when it ends. Notes from parallel steps are all kept. Edits from a failed attempt are kept too, inside a "did not finish" callout. True conflicts go under an "unmerged edits" heading, so nothing is lost. Every change is versioned, and you can edit `TASK.md` yourself.
+- **Outputs and inputs.** A step can declare required output files (`outputs`). Later steps can bind to them (`inputs`). If a required file is missing, the step fails with `missing_output`. If a bound file changes after it was produced, the downstream step fails with `failed_inputs`.
+- **Reliability.**
+  - Retries back off over time.
+  - Timeouts: one for the whole step, one for a step that stops producing output.
+  - Concurrency limits apply per step, per harness and globally.
+  - You can hold and release single steps, and pause, resume or cancel a run. Cancel kills the whole process group.
+  - After a crash, Oridag kills stray harness processes. Steps marked `idempotent` restart on their own; the rest wait for **Resume**. Three crashes in a row put the daemon in **safe mode**, where nothing new starts until you say so.
+- **Schedules.** Cron triggers run in an IANA timezone. If the machine was off or asleep at the scheduled time, `misfire: skip` drops that run and `misfire: run_once` runs it once afterwards. When a run is still going at the next scheduled time, the overlap policy decides: `allow`, `skip_if_running` or `queue`.
+- **Open in terminal.** Every step records its harness session. Copy `claude --resume …`, `codex resume …` or `kiro-cli chat --resume-id …` to continue that session yourself.
+
+## Requirements
+
+- macOS or Linux, Node.js ≥ 22.13, pnpm.
+- At least one harness CLI, installed and signed in:
+  - Claude Code: `claude`.
+  - Codex: `codex`, plus `codex-acp`. If `codex-acp` isn't installed, Oridag runs it with `npx -y @agentclientprotocol/codex-acp`.
+  - Kiro: `kiro-cli`.
+
+## Quick start
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm build
+```
+
+```bash
+pnpm oridag start
+```
+
+```bash
+pnpm oridag doctor
+```
+
+`oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found.
+
+Then edit `workingDirectory` in an example and run it:
+
+```bash
+pnpm oridag apply -f examples/feature-pipeline.yaml
+```
+
+```bash
+pnpm oridag run "Feature pipeline" -i feature="health endpoint" --wait
+```
+
+Open the UI:
+
+```bash
+pnpm oridag ui
+```
+
+This opens a web UI on 127.0.0.1. Or launch the desktop app:
+
+```bash
+pnpm desktop
+```
+
+To keep the daemon running across logins, install the service (a launchd LaunchAgent on macOS, a systemd user unit on Linux):
+
+```bash
+pnpm oridag service install
+```
+
+## The UI
+
+- **Runs.** Every run, with live status and a badge when a run is waiting for you.
+- **Run view.** A live graph of the steps, plus an inspector with these tabs:
+  - **Transcript**: messages, tool calls and errors from each attempt, streamed live.
+  - **Overview**: the step's error, its attempts, its outputs and the "open in terminal" command.
+  - **Task**: the rendered `TASK.md`, its version history and an editor.
+  - **Artifacts**.
+
+  Approvals show up as a banner with Allow and Deny buttons.
+- **Workflows → editor.** You edit the workflow as YAML.
+  - Validation runs as you type. Errors are pinned to a line and column and suggest fixes, such as "did you mean 'design'?".
+  - A live graph preview sits beside the YAML; drag nodes to arrange it.
+  - Saving creates a new revision. A save that only moves nodes keeps the current revision. Runs already in progress keep the revision they started with.
+- **Inbox.** Every open approval and question across all runs.
+- **Settings.**
+  - Harness detection.
+  - Default working directory, harness and timeouts.
+  - Concurrency limits.
+  - CLI paths.
+  - Upcoming schedules.
+  - Leaving safe mode.
+
+It works in light and dark mode.
+
+## CLI
+
+```
+oridag start | stop | status | doctor | daemon | ui | service install|uninstall|print
+oridag validate <file> | apply -f <file> | workflows | export <wf> | delete <wf> | enable|disable <wf> | schedules
+oridag run <wf> [-i k=v]... [--request-id ID] [--wait] | runs | show <run> | cancel|pause|resume <run> | retry <run> <step>
+oridag task <run> | logs <run> [step] [-f] | inbox | approve <id> | deny <id> | answer <id> <text>
+```
+
+`last` works anywhere a run ID is expected. `--json` gives output a script can read.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | error |
+| 2 | usage |
+| 3 | invalid |
+| 4 | not found |
+| 5 | conflict |
+| 6 | daemon unavailable |
+| 7 | run did not succeed |
+| 75 | already running |
+
+## Workflow file
+
+See `examples/` and [docs/design/03-workflow-schema-artifacts-triggers.md](docs/design/03-workflow-schema-artifacts-triggers.md). The essentials:
+
+```yaml
+apiVersion: oridag.dev/v1alpha1
+kind: Workflow
+metadata: { name: Example }
+defaults: { harness: claude-code, workingDirectory: /abs/path/to/project, timeout: 30m }
+triggers:
+  - { id: manual, type: manual, inputs: { ticket: { required: true } } }
+steps:
+  plan:
+    prompt: "Plan the work for ${inputs.ticket}. Save it to artifacts/plan.md."
+    outputs: { plan: { file: artifacts/plan.md } }
+  build:
+    dependsOn: [plan]
+    harness: codex
+    inputs: { plan: { from: plan.plan } }
+    retry: { max: 2, backoff: { initial: 30s } }
+    prompt: Implement the plan and run the tests.
+```
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `packages/schema` | Workflow types, YAML parsing with located diagnostics, validation, canonical hashing, settings resolution |
+| `packages/daemon` | `oridagd`: SQLite (WAL) state, HTTP + SSE API on a 0600 Unix socket, scheduler, Task service, harness adapters, recovery, schedules, service files |
+| `packages/cli` | `oridag` CLI and the local UI server (token cookie, Host and Origin checks, proxy to the socket) |
+| `packages/ui` | React UI: runs, live graph canvas (`@xyflow/react`), inspector, editor, inbox, settings |
+| `apps/desktop` | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API |
+| `docs/` | Design (v1.0) and the staged implementation plan |
+
+Where your data lives:
+
+- **Data.** `~/Library/Application Support/Oridag` on macOS, `~/.local/share/oridag` on Linux. Override it with `ORIDAG_HOME`.
+- **Tasks.** `<data>/tasks/<run-id>/TASK.md`.
+- **Transcripts and raw logs.** `<data>/logs/<run-id>/`.
+
+## Tests
+
+```bash
+pnpm test
+```
+
+```bash
+pnpm test:e2e
+```
+
+`pnpm test` runs the unit and integration tests (schema, daemon, adapters, schedules, edge cases, CLI) against a real daemon over its socket. `pnpm test:e2e` drives the built UI in headless Chromium.
+
+The adapter tests use stand-in CLIs (`packages/daemon/test/fixtures/`) that speak each harness's real protocol:
+
+- Claude: stream-json, plus the MCP approval relay.
+- Codex: ACP JSON-RPC, including `session/request_permission`.
+- Kiro: plain text, plus its sessions folder.
+
+See [docs/STATUS.md](docs/STATUS.md) for what was verified against real harnesses and what is still open.

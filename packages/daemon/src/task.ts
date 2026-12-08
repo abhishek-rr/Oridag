@@ -215,7 +215,9 @@ export class TaskService {
   /** Digest of a declared output inside the canonical task folder (relative to the task dir). */
   outputDigest(runId: string, file: string): string | null {
     const p = join(this.dir(runId), file);
-    if (!p.startsWith(this.dir(runId) + sep) || !existsSync(p) || !statSync(p).isFile()) return null;
+    if (!p.startsWith(this.dir(runId) + sep) || !existsSync(p)) return null;
+    const st = lstatSync(p);
+    if (st.isSymbolicLink() || !st.isFile()) return null; // never follow links out of the task folder
     return sha256(readFileSync(p));
   }
 

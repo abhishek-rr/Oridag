@@ -1,0 +1,92 @@
+# Implementation status
+
+**As of 2026-12-08 · v0.1.0**
+
+This page records what was built against [DESIGN.md](design/DESIGN.md) and [IMPLEMENTATION_PLAN.md](plan/IMPLEMENTATION_PLAN.md), how each part was checked, and what is still open.
+
+## Built
+
+| Stage | What | State |
+|---|---|---|
+| S0 | Monorepo; `@oridag/schema`: types, YAML parsing with line:col diagnostics and suggestions, validation, canonical hash, resolution | Done |
+| S1 | Daemon: SQLite (WAL) state and migrations, HTTP + SSE over a 0600 Unix socket, durable event log with `Last-Event-ID` and 410 on expired cursors, single instance (exit 75) | Done |
+| S2 | Harness adapters: Claude (`claude -p` stream-json, `bypassPermissions`, MCP approval relay), Codex (ACP client for `codex-acp`, `agent-full-access`, `session/request_permission`), Kiro (`chat --no-interactive --trust-all-tools`, session ID from the sessions folder, one per working directory), and a scriptable test harness | Done |
+| S3 | DAG scheduler and Task | Done; details below |
+| S4 | Recovery, safe mode and service files | Done; details below |
+| S5 | Interventions: approvals and questions, timeouts (`fail` / `cancel`), orphaning on restart, cancel while waiting | Done |
+| S6 | UI: runs list, live DAG canvas, inspector (Transcript, Overview, Task with versions and edit, Artifacts), approval banners, Inbox, Settings (harness detection, defaults, limits, CLI paths, schedules, safe mode), YAML editor with live validation and graph preview, run dialog with typed inputs; light and dark | Done |
+| S7 | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API (including SSE); starts the daemon if needed; closing the window leaves runs going | Done |
+| S8 | `oridag` CLI: every command in the README, `--json`, documented exit codes; `oridag ui` local server (token cookie, Host and Origin checks) | Done |
+| S9 | Schedules: cron with IANA timezone (croner), misfire `skip` / `run_once`, overlap `allow` / `skip_if_running` / `queue`; new scheduled workflows start disabled | Done |
+
+S3, DAG scheduler and Task:
+
+- Per-step, per-harness and global concurrency limits.
+- Holds; pause and resume; cancel, which kills the process group.
+- Retries with backoff. A manual retry keeps the attempt history and resets the retry budget.
+- Overall and idle timeouts.
+- Blocked propagation.
+- `TASK.md` with per-attempt copies and a three-way merge. Failed attempts land in a callout, conflicts under "unmerged edits".
+- Versions, required outputs and digest-checked input bindings.
+
+S4, recovery, safe mode and service files:
+
+- Stray processes are killed only when the PID and process start time both match.
+- Idempotent steps re-queue; other steps go to `interrupted`, and Resume retries them.
+- A lost attempt's notes are kept in the Task.
+- The crash ledger triggers safe mode after three unclean starts.
+- `oridag service install` writes a launchd LaunchAgent on macOS and a systemd user unit on Linux.
+
+## How it was checked
+
+- **Automated tests** (`pnpm test`): 94 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
+  - DAG order and fan-in.
+  - Dedupe on request ID.
+  - Retries, timeouts, cancel and pause.
+  - Holds and concurrency limits.
+  - Interventions: allow, deny, answer, expiry, cancel.
+  - Task merge under 12 parallel writers; 25 concurrent runs.
+  - Crash recovery with real orphaned processes; safe mode.
+  - SSE resume and 410.
+  - Path traversal, oversized bodies, YAML alias bombs.
+  - Unicode, secret redaction, symlinked outputs.
+  - Schedules with an injected clock, including DST.
+- **Adapter protocol tests** use stand-in CLIs that speak each harness's protocol:
+  - Claude: stream-json, plus a real MCP round trip through the approval relay.
+  - Codex: ACP JSON-RPC, including permission requests and `session/cancel`.
+  - Kiro: text output and the sessions folder.
+- **UI end-to-end** (`pnpm test:e2e`): headless Chromium against the built UI.
+  - Empty states.
+  - Creating a workflow with live validation.
+  - Running it with inputs and approving from the banner.
+  - Reading the Task and artifacts; editing the Task.
+  - Retrying a failed step.
+  - Settings validation.
+  - No console errors.
+- **Real Claude Code** (CLI 2.1.x, this machine):
+  - A two-step workflow: find a bug and write `artifacts/bug.md`, then fix it with the bound input. It succeeded, `TASK.md` had both sections, and the resume commands were recorded.
+  - A `trust: ask` step: its Bash call stopped and waited in the Inbox. `oridag approve` released it and the command ran. Edits to the task folder no longer prompt.
+- **Chaos**: `kill -9` on the real daemon mid-run, then a restart.
+  - Orphaned harness processes were killed.
+  - The idempotent step re-ran.
+  - The other step waited for Resume.
+- **Electron**: launched under Xvfb. It started the daemon, rendered the UI, held a live event stream, and the daemon kept running after the app quit.
+
+## Not verified, and known gaps
+
+- **Codex and Kiro.** Not run against the real CLIs; neither is installed here. Their adapters follow the documented protocols and pass the stand-in tests. The open questions are the design's V2 (codex-acp login reuse) and the Kiro items marked [U]: whether Kiro waits or fails when it still asks, and the exact session file names. Check these first on a real machine.
+- **The `codex-acp` package name.** The npx fallback runs `@agentclientprotocol/codex-acp`, as recorded in D-19. If that name is wrong, install `codex-acp` on PATH or set its path in Settings.
+- **macOS.** All runs were on Linux. Not exercised on macOS:
+  - The launchd service (`launchctl bootstrap`).
+  - `ps -o lstart` for process start times.
+  - The `hiddenInset` title bar.
+- **Acceptance items not implemented in v0.1:**
+  - A7: retry with an edited config. A retry uses the run's original revision.
+  - F7: marking an attempt as handed off. The resume command is shown, but the hand-off is not recorded.
+  - C7: degraded read-only mode on a full disk.
+  - G2: a peer-uid check on the socket. Protection relies on 0700/0600 permissions.
+  - F1: version-range gating of harness CLIs. Detection shows the version but does not refuse any.
+  - E4: performance targets with 10k runs. Keyset paging exists but was not benchmarked.
+- **Electron packaging.** There is no signed or notarized build and no installer. Run it with `pnpm desktop`.
+- **Workflow editor.** It is YAML-first, with a live graph whose nodes can be dragged. There is no form-based step editor yet.
+- **Test harness quirk.** In the Electron test, Playwright waits on a pipe that the detached daemon inherits. The app itself quits normally.

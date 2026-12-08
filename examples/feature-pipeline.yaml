@@ -1,0 +1,45 @@
+# Design → implement (in parallel with docs) → review, across three harnesses.
+apiVersion: oridag.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: Feature pipeline
+  description: Design a feature, build it, document it, and review the result.
+defaults:
+  harness: claude-code
+  workingDirectory: /path/to/your/project   # change me
+  timeout: 45m
+taskTitle: "Feature: ${inputs.feature}"
+triggers:
+  - id: manual
+    type: manual
+    inputs:
+      feature:
+        description: What should be built?
+        required: true
+steps:
+  design:
+    prompt: |
+      Write a short design for: ${inputs.feature}
+      Cover the approach, files to touch, and how to test it. Save it as artifacts/design.md.
+    outputs:
+      design: { file: artifacts/design.md }
+  implement:
+    dependsOn: [design]
+    harness: codex
+    inputs:
+      design: { from: design.design }
+    retry: { max: 1 }
+    prompt: |
+      Implement the design. Keep the change focused and add tests. Run the tests.
+  docs:
+    dependsOn: [design]
+    inputs:
+      design: { from: design.design }
+    prompt: |
+      Update the README or docs for this feature, based on the design.
+  review:
+    dependsOn: [implement, docs]
+    harness: kiro
+    prompt: |
+      Review the uncommitted changes for bugs, missing tests and unclear docs.
+      List findings in TASK.md under your section, most severe first.

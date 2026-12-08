@@ -111,6 +111,7 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
       rmSync(dir, { recursive: true, force: true });
       if (authProblem) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "auth_required", error: "Claude Code is not signed in. Run `claude` in a terminal and sign in." };
       if (code === 0 && result && !result.is_error) return { ok: true, exitCode: 0, sessionRef: sessionId };
+      if (/rate.?limit|429|overloaded|529/i.test(String(result?.result ?? ""))) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "rate_limited", error: String(result?.result).slice(0, 500) };
       if (code === 0 && !result) return { ok: false, exitCode: 0, sessionRef: sessionId, errorCode: "no_result", error: "claude exited without a result" };
       return {
         ok: false, exitCode: code, sessionRef: sessionId,

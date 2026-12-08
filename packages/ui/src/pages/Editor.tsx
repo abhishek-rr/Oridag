@@ -128,7 +128,7 @@ export function EditorPage({ id }: { id: string }) {
     try {
       if (isNew) {
         const r = await post("/v1/workflows", { yaml });
-        toast("Workflow created");
+        toast((r.workflow.definition?.triggers ?? []).some((t: any) => t.type === "schedule") ? "Workflow created. Its schedules are off until you turn them on." : "Workflow created");
         setBase({ yaml, revision: r.workflow.revision.id });
         navigate(`workflows/${r.workflow.id}`);
         return r.workflow.id;
@@ -167,6 +167,13 @@ export function EditorPage({ id }: { id: string }) {
           <h1 style={{ marginTop: 3 }}>{def?.metadata?.name ?? wf?.name ?? "Untitled"}</h1>
         </div>
         <div className="spacer" />
+        {!isNew && wf && (def?.triggers ?? []).some((t: any) => t.type === "schedule") && (
+          <label className="h-stack muted" style={{ fontSize: 12.5, cursor: "pointer" }} title="Turn this workflow's schedules on or off" data-testid="schedule-toggle">
+            <input type="checkbox" checked={wf.enabled} onChange={async (e) => {
+              try { await post(`/v1/workflows/${id}/${e.target.checked ? "enable" : "disable"}`); toast(e.target.checked ? "Schedules on" : "Schedules off"); void reload(); } catch (err) { toastError(err); }
+            }} /> Schedules {wf.enabled ? "on" : "off"}
+          </label>
+        )}
         <span className={errors.length ? "pill red" : "pill green"} data-testid="validity"><span className="d" />{errors.length ? `${errors.length} error${errors.length > 1 ? "s" : ""}` : "Valid"}</span>
         {!isNew && <button className="btn ghost danger icon" title="Delete workflow" onClick={remove}><Icon name="trash" /></button>}
         {!isNew && <button className="btn" disabled={dirty || !wf} onClick={() => setRunning(true)} title={dirty ? "Save first" : ""}><Icon name="play" size={13} /> Run</button>}

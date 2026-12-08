@@ -1,0 +1,22 @@
+# Runs on weekday nights. If the laptop was asleep at 02:00, it runs once when it wakes.
+apiVersion: oridag.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: Nightly dependency audit
+defaults:
+  harness: claude-code
+  workingDirectory: /path/to/your/project   # change me
+triggers:
+  - id: nightly
+    type: schedule
+    cron: "0 2 * * 1-5"
+    timezone: Europe/Berlin
+    misfire: run_once
+    overlap: skip_if_running
+steps:
+  audit:
+    prompt: |
+      Check the project's dependencies for known vulnerabilities and outdated major versions.
+      Write a short report to artifacts/audit.md. Do not change any files.
+    outputs:
+      report: { file: artifacts/audit.md }

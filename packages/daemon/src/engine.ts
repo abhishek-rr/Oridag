@@ -152,7 +152,9 @@ export class Engine {
       if (q.get(this.db, "SELECT 1 FROM workflows WHERE id=?", id)) {
         q.run(this.db, "UPDATE workflows SET deleted_at=NULL, name=?, updated_at=? WHERE id=?", r.def!.metadata.name, now, id);
       } else {
-        q.run(this.db, "INSERT INTO workflows(id,name,created_at,updated_at) VALUES (?,?,?,?)", id, r.def!.metadata.name, now, now);
+        // A new workflow with schedules starts with them off, so nothing fires before the user reviews it.
+        const hasSchedule = (r.def!.triggers ?? []).some((t) => t.type === "schedule");
+        q.run(this.db, "INSERT INTO workflows(id,name,enabled,created_at,updated_at) VALUES (?,?,?,?,?)", id, r.def!.metadata.name, hasSchedule ? 0 : 1, now, now);
       }
       this.addRevision(id, r.def!, r.yaml);
     });
@@ -455,6 +457,9 @@ export class Engine {
     if (i.status !== "open") throw conflict(`intervention is ${i.status}`);
     if (!["allow", "deny", "answer", "cancel"].includes(answer?.decision)) throw invalid("decision must be allow, deny, answer or cancel");
     if (answer.decision === "answer" && typeof answer.text !== "string") throw invalid("answer needs text");
+    if (i.kind === "approval" && answer.decision === "answer") throw invalid("a permission request takes allow or deny, not a text answer");
+    if (i.kind === "question" && (answer.decision === "allow" || answer.decision === "deny")) throw invalid("a question takes a text answer");
+    if (answer.text !== undefined && (typeof answer.text !== "string" || answer.text.length > 20_000)) throw invalid("text must be a string up to 20,000 characters");
     const a = this.active.get(i.attempt_id);
     const resolver = a?.pending.get(id);
     if (!a || !resolver) {
@@ -672,7 +677,8 @@ export class Engine {
     }, Math.min(1000, Math.max(50, rs.idleTimeoutMs / 4)));
     const record = (ev: AttemptEvent) => {
       lastActivity = Date.now();
-      const line = { ts: Date.now(), ...ev, text: ev.text.length > 20_000 ? ev.text.slice(0, 20_000) + "…" : ev.text };
+      const text = redact(ev.text.length > 20_000 ? ev.text.slice(0, 20_000) + "…" : ev.text);
+      const line = { ts: Date.now(), ...ev, text };
       try { appendFileSync(eventsFile, JSON.stringify(line) + "\n"); } catch { /* disk issues should not kill the attempt */ }
       this.events.emitEphemeral("attempt.output", { runId: s.run_id, stepId: s.step_id, attemptId: a.attemptId, event: line }, s.run_id);
     };
@@ -849,6 +855,18 @@ export class Engine {
     const buf = readFileSync(a.log_path);
     return buf.subarray(Math.max(0, buf.length - tailBytes)).toString("utf8");
   }
+}
+
+const SECRET_PATTERNS: RegExp[] = [
+  /\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,})/g, /\b(gh[pousr]_[A-Za-z0-9]{20,})/g, /\b(github_pat_[A-Za-z0-9_]{20,})/g,
+  /\b(AKIA[0-9A-Z]{16})\b/g, /\b(xox[abprs]-[A-Za-z0-9-]{10,})/g, /\b(AIza[0-9A-Za-z_-]{30,})/g,
+  /(Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)/g, /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+];
+/** Mask token-like strings before they are written to transcripts. */
+export function redact(s: string): string {
+  let out = s;
+  for (const re of SECRET_PATTERNS) out = out.replace(re, (m, a, b) => (b !== undefined && typeof b === "string" && a.startsWith("Bearer") ? `${a}[redacted]` : "[redacted]"));
+  return out;
 }
 
 export function downstreamOf(def: WorkflowDef, stepId: string): string[] {

@@ -110,3 +110,40 @@ describe("edge cases", () => {
     await expect(e.c.post(`/v1/runs/${r.id}/pause`)).rejects.toMatchObject({ status: 409 });
   });
 });
+
+describe("hardening", () => {
+  it("redacts tokens in transcripts", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@say key sk-ant-api03-abcdefghijklmnopqrstuvwxyz and ghp_abcdefghijklmnopqrstuvwxyz123456 Bearer abcdefghijklmnopqrstuvwxyz0123\"\n"));
+    const done = await runTo(e.c, (await start(w.id)).id);
+    const evs = await e.c.get(`/v1/attempts/${done.steps[0].attempts[0].id}/events`);
+    const t = evs.map((x: any) => x.text).join("\n");
+    expect(t).not.toContain("sk-ant-api03");
+    expect(t).not.toContain("ghp_");
+    expect(t).toContain("Bearer [redacted]");
+  });
+
+  it("rejects text answers to permission requests", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@ask ok?\"\n"));
+    const r = await start(w.id);
+    const iv = await waitFor(async () => (await e.c.get(`/v1/interventions?status=open`))[0]);
+    await expect(e.c.post(`/v1/interventions/${iv.id}/respond`, { decision: "answer", text: "sure" })).rejects.toMatchObject({ status: 422 });
+    await e.c.post(`/v1/runs/${r.id}/cancel`);
+    await runTo(e.c, r.id);
+  });
+
+  it("new workflows with schedules start disabled", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: hi\n", "triggers:\n  - id: s\n    type: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\n"));
+    expect(w.enabled).toBe(false);
+    expect((await create(wf(e.project, "  a:\n    prompt: hi\n").replace("Test flow", "No sched"))).enabled).toBe(true);
+  });
+
+  it("an output that is a symlink out of the task folder fails the step", async () => {
+    const w = await create(wf(e.project, "  a:\n    prompt: \"@say x\"\n    outputs: { o: { file: artifacts/link.md } }\n"));
+    const r = await start(w.id);
+    // Plant a symlink in the canonical artifacts before the step finishes merging.
+    const { symlinkSync } = await import("node:fs");
+    try { symlinkSync("/etc/hostname", join(e.d.paths.tasksDir, r.id, "artifacts", "link.md")); } catch { /* raced */ }
+    const done = await runTo(e.c, r.id);
+    expect(done.steps[0].errorCode).toBe("missing_output");
+  });
+});

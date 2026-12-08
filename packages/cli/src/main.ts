@@ -198,7 +198,7 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
         const r = parseWorkflowYaml(readFileSync(file, "utf8"));
         printDiagnostics(io, rest[0], r.diagnostics, json);
         if (hasErrors(r.diagnostics)) return EXIT.invalid;
-        if (!json) io.out(c.green(`✓ ${rest[0]} is valid`) + c.dim(` (${Object.keys(r.workflow!.steps).length} steps)`));
+        if (!json) io.out(c.green(`✓ ${rest[0]} is valid`) + c.dim(` (${Object.keys(r.workflow!.steps).length} step${Object.keys(r.workflow!.steps).length === 1 ? "" : "s"})`));
         return 0;
       }
 
