@@ -42,6 +42,7 @@ async function ensureDaemon() {
   return false;
 }
 
+const openUpstreams = new Set();
 function proxy(request) {
   const url = new URL(request.url);
   return new Promise((resolve) => {
@@ -52,6 +53,8 @@ function proxy(request) {
       for (const [k, v] of Object.entries(res.headers)) if (v !== undefined && k !== "content-length" && k !== "connection") h.set(k, Array.isArray(v) ? v.join(", ") : String(v));
       resolve(new Response(Readable.toWeb(res), { status: res.statusCode, headers: h }));
     });
+    openUpstreams.add(up);
+    up.on("close", () => openUpstreams.delete(up));
     up.on("error", () => resolve(new Response(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } }), { status: 502, headers: { "content-type": "application/json" } })));
     if (request.body) request.arrayBuffer().then((b) => { up.end(Buffer.from(b)); });
     else up.end();
@@ -94,6 +97,9 @@ app.whenReady().then(async () => {
   await createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow(); });
 });
+
+// Long-lived event streams would otherwise hold the app open on quit.
+app.on("before-quit", () => { for (const u of openUpstreams) u.destroy(); });
 
 // Closing the window leaves the daemon running, so workflows keep going.
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
