@@ -2,6 +2,7 @@ import { useResource, useConnected } from "./api";
 import { useRoute, Link } from "./router";
 import { Icon } from "./icons";
 import { Toasts } from "./components/ui";
+import { signedOut, useHarnesses } from "./components/SignIn";
 import { RunsPage } from "./pages/Runs";
 import { RunDetailPage } from "./pages/RunDetail";
 import { WorkflowsPage } from "./pages/Workflows";
@@ -13,9 +14,12 @@ export function App() {
   const route = useRoute();
   const connected = useConnected();
   const { data: inbox } = useResource<unknown[]>("/v1/interventions?status=open", (e) => e.type.startsWith("intervention."));
+  const { data: harnesses } = useHarnesses();
+  const needSignIn = signedOut(harnesses).length > 0;
   const [section, a, b] = route;
-  const nav = (to: string, icon: string, label: string, badge?: number) => (
-    <Link to={to} className={`nav ${section === to ? "active" : ""}`}><Icon name={icon} /><span>{label}</span>{badge ? <span className="badge">{badge}</span> : null}</Link>
+  const nav = (to: string, icon: string, label: string, badge?: number, warn?: string) => (
+    <Link to={to} className={`nav ${section === to ? "active" : ""}`}><Icon name={icon} /><span>{label}</span>
+      {badge ? <span className="badge">{badge}</span> : warn ? <span className="badge" title={warn} data-testid="nav-warn">!</span> : null}</Link>
   );
   let page;
   if (section === "runs" && a) page = <RunDetailPage runId={a} stepParam={b} />;
@@ -31,7 +35,7 @@ export function App() {
         {nav("runs", "runs", "Runs")}
         {nav("workflows", "workflows", "Workflows")}
         {nav("inbox", "inbox", "Inbox", inbox?.length)}
-        {nav("settings", "settings", "Settings")}
+        {nav("settings", "settings", "Settings", undefined, needSignIn ? "A harness isn't signed in" : undefined)}
         <div className="sidebar-foot" title={connected ? "Connected to the Oridag daemon" : "Not connected"}><span className={`live-dot ${connected ? "" : "off"}`} /><span>{connected ? "Daemon running" : "Reconnecting…"}</span></div>
       </nav>
       <main className="main">{page}</main>

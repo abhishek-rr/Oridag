@@ -47,6 +47,18 @@ export async function startUiServer(o: { socket: string; port?: number; token?: 
   };
 }
 
+/**
+ * The daemon may answer (e.g. 413) and close before a large body is fully written; Node then detaches the
+ * socket from the request, so the leftover write's EPIPE would surface as an uncaught exception. Catch it on
+ * the socket, once per socket: keep-alive reuses sockets across requests.
+ */
+const guarded = new WeakSet<object>();
+function guardSocket(s: import("node:net").Socket) {
+  if (guarded.has(s)) return;
+  guarded.add(s);
+  s.on("error", () => { /* reported through the request, or already answered */ });
+}
+
 function proxy(socket: string, req: IncomingMessage, res: ServerResponse) {
   const headers = { ...req.headers };
   delete headers.cookie; delete headers.host; delete headers.origin; delete headers.referer;
@@ -55,8 +67,7 @@ function proxy(socket: string, req: IncomingMessage, res: ServerResponse) {
     u.pipe(res);
   });
   up.on("error", (e) => { if (process.env.ORIDAG_DEBUG) console.error("proxy", e); if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } })); });
-  // A large body still being written when the daemon answers would otherwise raise an uncaught EPIPE.
-  up.on("socket", (s) => s.on("error", () => {}));
+  up.on("socket", guardSocket);
   res.on("close", () => { if (!res.writableEnded) up.destroy(); });
   req.pipe(up);
 }

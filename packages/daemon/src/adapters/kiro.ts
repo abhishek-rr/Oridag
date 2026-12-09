@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
-import { execVersion, spawnHarness, which } from "./proc.js";
+import type { Adapter, AdapterContext, AttemptResult, AuthStatus } from "./types.js";
+import { execStatus, execVersion, spawnHarness, which } from "./proc.js";
 import { shq } from "./claude.js";
 
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*\x07/g;
@@ -31,6 +31,16 @@ export function diffSessions(before: Map<string, number>, after: Map<string, num
   return pick?.replace(/\.(json|jsonl|db)$/, "");
 }
 
+export const KIRO_SIGN_IN_ERROR = "Kiro isn't signed in on this computer. Run `kiro-cli login` in a terminal, then retry the step.";
+
+/** Read `kiro-cli whoami`: exit 0 when signed in. The account itself isn't kept. */
+export function parseKiroAuth(code: number | null, out: string): AuthStatus {
+  const t = out.replace(ANSI, "");
+  if (code === 0) return { state: "signed_in", method: /builder id/i.test(t) ? "Builder ID" : /identity center|idc/i.test(t) ? "IAM Identity Center" : undefined };
+  if (/not logged in|not signed in|kiro-cli login|login required/i.test(t)) return { state: "signed_out" };
+  return { state: "unknown", detail: code === null ? "`kiro-cli whoami` did not answer" : "this Kiro CLI version can't report its sign-in" };
+}
+
 export function kiroAdapter(binOverride?: () => string | undefined): Adapter {
   const bin = () => binOverride?.() || which("kiro-cli");
   return {
@@ -41,7 +51,14 @@ export function kiroAdapter(binOverride?: () => string | undefined): Adapter {
       const p = bin();
       if (!p) return { harness: "kiro", available: false, problem: "kiro-cli not found on PATH", hint: "Install Kiro CLI from kiro.dev and sign in with `kiro-cli login`." };
       const v = await execVersion(p);
-      return { harness: "kiro", available: !!v, path: p, version: v ?? undefined, problem: v ? undefined : "kiro-cli --version failed" };
+      if (!v) return { harness: "kiro", available: false, path: p, problem: "kiro-cli --version failed" };
+      const st = await execStatus(p, ["whoami"]);
+      // `kiro-cli login` asks which kind of account to use, so it runs in a terminal rather than in Oridag.
+      return { harness: "kiro", available: true, path: p, version: v, auth: parseKiroAuth(st.code, st.stdout + "\n" + st.stderr), login: { command: "kiro-cli login", inApp: false } };
+    },
+    login() {
+      const p = bin();
+      return p ? { bin: p, args: ["login"], command: "kiro-cli login", inApp: false } : null;
     },
     async run(ctx: AdapterContext): Promise<AttemptResult> {
       const p = bin();
@@ -62,7 +79,7 @@ export function kiroAdapter(binOverride?: () => string | undefined): Adapter {
       const session = diffSessions(before, snapshot());
       if (session) ctx.onSession(session);
       if (code === 0) return { ok: true, exitCode: 0, sessionRef: session };
-      if (auth) return { ok: false, exitCode: code, sessionRef: session, errorCode: "auth_required", error: "Kiro is not signed in. Run `kiro-cli login` in a terminal." };
+      if (auth) return { ok: false, exitCode: code, sessionRef: session, errorCode: "auth_required", error: KIRO_SIGN_IN_ERROR };
       return { ok: false, exitCode: code, sessionRef: session, errorCode: signal ? "killed" : "exit_nonzero", error: signal ? `terminated by ${signal}` : `kiro-cli exited with code ${code}` };
     },
     nativeCommand(ref, cwd) { return `cd ${shq(cwd)} && kiro-cli chat --resume-id ${ref}`; },

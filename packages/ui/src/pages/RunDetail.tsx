@@ -3,6 +3,7 @@ import { get, onEvent, post, put, useResource, type Intervention, type RunView, 
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
 import { Graph } from "../components/Graph";
+import { SignInNotice } from "../components/SignIn";
 import { CopyCommand, HARNESS_LABEL, Markdown, StatusPill, fmtAgo, fmtDur, toast, toastError, useTicker, Empty } from "../components/ui";
 
 const ACTIVE = ["running", "paused", "canceling"];
@@ -22,6 +23,8 @@ export function RunDetailPage({ runId, stepParam }: { runId: string; stepParam?:
   if (!run) return <div className="page"><div className="skeleton" style={{ width: 240, height: 20 }} /></div>;
   const step = run.steps.find((s) => s.stepId === selected);
   const open = run.interventions.filter((i) => i.status === "open");
+  // A step that failed because its harness isn't signed in: say so, and offer to sign in and retry.
+  const authStep = run.steps.find((s) => s.errorCode === "auth_required" && s.status === "failed");
 
   const act = async (path: string, msg: string) => { try { await post(path); toast(msg); void reload(); } catch (e) { toastError(e); } };
   return (
@@ -42,11 +45,12 @@ export function RunDetailPage({ runId, stepParam }: { runId: string; stepParam?:
       </div>
       <div className="run-body">
         <div className="canvas">
-          {(open.length > 0 || run.error || run.status === "interrupted") && (
+          {(open.length > 0 || run.error || run.status === "interrupted" || authStep) && (
             <div style={{ position: "absolute", top: 14, left: 14, right: 14, zIndex: 5 }}>
               {open.map((i) => <InterventionBanner key={i.id} iv={i} onDone={reload} onOpen={() => select(i.stepId)} />)}
               {run.status === "interrupted" && <div className="banner amber"><Icon name="alert" /><div className="grow">Oridag stopped while steps were running. <strong>Resume</strong> re-runs them.</div></div>}
-              {run.error && run.status === "failed" && !open.length && <div className="banner red"><Icon name="alert" /><div className="grow">{run.error}</div></div>}
+              {authStep && !open.length ? <SignInAgain run={run} step={authStep} onRetried={reload} testId="run-signin" />
+                : run.error && run.status === "failed" && !open.length && <div className="banner red"><Icon name="alert" /><div className="grow">{run.error}</div></div>}
             </div>
           )}
           <Graph steps={steps} selected={selected} onSelect={select} layout={run.definition?.["x-oridag-layout"]} />
@@ -56,6 +60,19 @@ export function RunDetailPage({ runId, stepParam }: { runId: string; stepParam?:
         </aside>
       </div>
     </div>
+  );
+}
+
+function SignInAgain({ run, step, onRetried, testId }: { run: RunView; step: StepView; onRetried: () => void; testId?: string }) {
+  const label = HARNESS_LABEL[step.harness] ?? step.harness;
+  const retry = async () => {
+    try { await post(`/v1/runs/${run.id}/steps/${step.stepId}/retry`); toast(`Retrying “${step.name}”`); onRetried(); } catch (e) { toastError(e); }
+  };
+  return (
+    <SignInNotice harness={step.harness} onDone={retry} doneLabel={`Retry “${step.name}”`} testId={testId}>
+      <strong>{label} isn't signed in</strong>, so “{step.name}” couldn't run. Its saved login on this computer expired or was removed.
+      Sign in, then retry the step.
+    </SignInNotice>
   );
 }
 
@@ -154,7 +171,8 @@ function StepInspector({ run, step, onChanged, onClose }: { run: RunView; step: 
               {step.startedAt && <><dt>Duration</dt><dd>{fmtDur((step.endedAt ?? Date.now()) - step.startedAt)}</dd></>}
               {step.nextRetryAt && step.status === "retry_wait" && <><dt>Next retry</dt><dd>in {fmtDur(step.nextRetryAt - Date.now())}</dd></>}
             </dl>
-            {step.error && <div className="error-box">{step.error}{step.errorCode ? <span style={{ opacity: .7 }}> · {step.errorCode}</span> : null}</div>}
+            {step.errorCode === "auth_required" && step.status === "failed" ? <SignInAgain run={run} step={step} onRetried={onChanged} />
+              : step.error && <div className="error-box">{step.error}{step.errorCode ? <span style={{ opacity: .7 }}> · {step.errorCode}</span> : null}</div>}
             {step.nativeCommand && <><div className="section-title">Open in terminal</div><CopyCommand cmd={step.nativeCommand} /><p className="muted" style={{ fontSize: 12 }}>Continues this session in the harness itself.</p></>}
             {step.outputs && Object.keys(step.outputs).length > 0 && <>
               <div className="section-title">Outputs</div>

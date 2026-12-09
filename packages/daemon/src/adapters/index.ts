@@ -5,7 +5,7 @@ import { claudeAdapter } from "./claude.js";
 import { codexAdapter } from "./codex.js";
 import { kiroAdapter } from "./kiro.js";
 
-export type { Adapter, Detection, AdapterContext, AttemptResult, InterventionAsk, InterventionAnswer } from "./types.js";
+export type { Adapter, Detection, AuthStatus, LoginCommand, AdapterContext, AttemptResult, InterventionAsk, InterventionAnswer } from "./types.js";
 export { fakeAdapter, claudeAdapter, codexAdapter, kiroAdapter };
 
 export type HarnessPaths = Partial<Record<HarnessId | "codex-acp", string>>;

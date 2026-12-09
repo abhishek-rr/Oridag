@@ -2,7 +2,7 @@
 // Run: node --test packages/ui/e2e/e2e.test.mjs   (after pnpm build)
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -230,6 +230,38 @@ test("settings rejects bad values and saves good ones", async () => {
   await page.click("[data-testid=save-settings]");
   await page.waitForSelector(".toast:has-text('Settings saved')");
   assert.equal(d.engine.settings().defaults.timeout, "10m");
+});
+
+test("a signed-out harness: Settings warns, the failed run explains, sign in from Oridag and retry", async () => {
+  const marker = join(dir, "fake-signed-out");
+  process.env.ORIDAG_FAKE_SIGNED_OUT_FILE = marker;
+  writeFileSync(marker, "");
+  try {
+    await page.reload();
+    await page.waitForSelector("[data-testid=nav-warn]");
+    await page.click("a.nav:has-text('Settings')");
+    await page.waitForSelector("[data-testid=signin-notice-fake]:has-text(\"Test harness isn't signed in\")");
+    await page.waitForSelector("[data-testid=harness-fake]:has-text('Not signed in')");
+
+    const w = d.engine.createWorkflow({ yaml: YAML("Needs login").replace(/steps:[\s\S]*/, `steps:\n  only:\n    prompt: "@say hi"\n`).replace(/triggers:[\s\S]*?steps:/, "steps:") }).workflow;
+    const r = d.engine.startRun(w.id, {}).run;
+    await page.goto(`${ui.url.split("?")[0]}#/runs/${r.id}`);
+    await page.waitForSelector(".run-head .pill:has-text('Failed')", { timeout: 10000 });
+    // A clear notice with a way out, not the raw error in red.
+    await page.waitForSelector("[data-testid=run-signin]:has-text(\"Test harness isn't signed in\")");
+    assert.equal(await page.locator(".canvas .banner.red").count(), 0);
+
+    await page.click("[data-testid=run-signin] [data-testid=signin-open]");
+    await page.waitForSelector("[data-testid=signin-waiting]");
+    assert.equal(await page.getAttribute("[data-testid=signin-url]", "href"), "https://login.example.invalid/oauth/authorize?state=test");
+    await page.fill("[data-testid=signin-code]", "ok");
+    await page.press("[data-testid=signin-code]", "Enter");
+    await page.waitForSelector("[data-testid=signin-ok]");
+    assert.equal(existsSync(marker), false);
+    await page.click("[data-testid=signin-done]:has-text('Retry')");
+    await page.waitForSelector(".run-head .pill:has-text('Succeeded')", { timeout: 10000 });
+    await page.waitForSelector("[data-testid=nav-warn]", { state: "detached" });
+  } finally { delete process.env.ORIDAG_FAKE_SIGNED_OUT_FILE; }
 });
 
 test("no console errors", () => { assert.deepEqual(errors, []); });

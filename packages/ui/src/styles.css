@@ -313,3 +313,6 @@ kbd { font: 11.5px var(--mono); min-width: 74px; text-align: center; padding: 3p
 .import-errors div { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .import-errors div:last-child { border-bottom: 0; }
 .import-errors .mono { margin-right: 8px; }
+
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent, var(--blue)); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg) } }

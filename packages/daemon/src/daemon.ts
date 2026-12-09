@@ -7,6 +7,7 @@ import { TaskService } from "./task.js";
 import { Engine } from "./engine.js";
 import { Scheduler } from "./schedules.js";
 import { createApi } from "./api.js";
+import { LoginManager } from "./login.js";
 import { pathsFor, type Paths } from "./paths.js";
 import { defaultAdapters, detectAll, setHarnessPaths } from "./adapters/index.js";
 import type { Adapter } from "./adapters/types.js";
@@ -83,11 +84,16 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   setHarnessPaths(engine.settings().harnessPaths);
   events.on("event", (e) => { if (e.type === "settings.updated") setHarnessPaths(engine.settings().harnessPaths); });
   const recovered = await engine.recover();
+  const logins = new LoginManager(adapters, (st) => {
+    events.emitEphemeral("harness.login", { ...st });
+    if (st.status === "succeeded") engine.events.emitEvent("harness.updated", { harness: st.harness });
+  });
 
   let stopping: Promise<void> | undefined;
   const server = createApi({
     engine, version: VERSION, startedAt: now,
     detect: () => detectAll(adapters, engine.settings().harnessPaths),
+    logins,
     exitSafeMode: () => {
       engine.safeMode = false;
       writeFileSync(paths.crashLedger, JSON.stringify({ starts: [], clean: false }));
@@ -121,6 +127,7 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
       stopping ??= (async () => {
         clearTimeout(stable);
         scheduler.stop();
+        await logins.stopAll();
         await engine.stop();
         await new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections?.(); });
         try { unlinkSync(paths.socket); } catch { /* gone */ }

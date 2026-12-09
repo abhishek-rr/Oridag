@@ -42,11 +42,52 @@ export function which(cmd: string, extraDirs: string[] = []): string | null {
 
 export function execVersion(bin: string, args = ["--version"], timeoutMs = 10_000): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs, env: { ...baseEnv(), PATH: harnessPath(bin) } }, (err, stdout, stderr) => {
       if (err && !stdout) return resolve(null);
       resolve((stdout || stderr).trim().split("\n")[0] || null);
     });
   });
+}
+
+/** Run a short status command. `code` is null when it couldn't run or timed out. Output is never logged. */
+export function execStatus(bin: string, args: string[], timeoutMs = 15_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout: timeoutMs, env: { ...baseEnv(), PATH: harnessPath(bin), NO_COLOR: "1" }, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      const e = err as (NodeJS.ErrnoException & { code?: unknown; killed?: boolean }) | null;
+      const code = !e ? 0 : typeof e.code === "number" && !e.killed ? e.code : null;
+      resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+
+/**
+ * Variables a Claude Code session (CLI, desktop app or SDK host) sets for the processes it starts. A daemon
+ * started from inside such a session inherits them, and every `claude` it runs would then believe it is
+ * a child of that session (for example, that its host refreshes the login for it). User-level settings
+ * such as ANTHROPIC_API_KEY, CLAUDE_CODE_USE_BEDROCK or CLAUDE_CONFIG_DIR are kept.
+ */
+const SESSION_VARS = new Set([
+  "CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_HOSTED_DESKTOP", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+  "CLAUDE_CODE_TEE_SDK_STDOUT", "CLAUDE_CODE_INCLUDE_PARTIAL_MESSAGES", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_DIAGNOSTICS_FILE",
+  "CLAUDE_AFTER_LAST_COMPACT",
+]);
+const SESSION_PREFIXES = ["CLAUDE_CODE_SESSION_", "CLAUDE_SESSION_", "CLAUDE_AGENT_SDK_", "CLAUDE_CODE_MESSAGING_", "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_ARTIFACT_"];
+
+export function isSessionVar(name: string): boolean {
+  return SESSION_VARS.has(name) || SESSION_PREFIXES.some((p) => name.startsWith(p));
+}
+
+/** The daemon's environment without inherited session variables: the base for every harness process. */
+export function baseEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !isSessionVar(k)));
+}
+
+/** Remove inherited session variables in place; returns the names removed. */
+export function scrubInheritedEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const removed = Object.keys(env).filter(isSessionVar);
+  for (const k of removed) delete env[k];
+  return removed;
 }
 
 /**
@@ -54,14 +95,14 @@ export function execVersion(bin: string, args = ["--version"], timeoutMs = 10_00
  * to the attempt log; onLine gets complete stdout lines.
  */
 export function spawnHarness(opts: {
-  bin: string; args: string[]; cwd: string; env: Record<string, string>; logFile: string;
+  bin: string; args: string[]; cwd: string; env: Record<string, string>; logFile?: string;
   onStdoutLine?: (l: string) => void; onStderrLine?: (l: string) => void; stdin?: "pipe" | "ignore";
 }): Spawned {
-  mkdirSync(dirname(opts.logFile), { recursive: true });
-  const log = createWriteStream(opts.logFile, { flags: "a" });
+  if (opts.logFile) mkdirSync(dirname(opts.logFile), { recursive: true });
+  const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : { write: (_: unknown) => true, end: () => {} };
   const child = spawn(opts.bin, opts.args, {
     cwd: opts.cwd,
-    env: { ...process.env, PATH: harnessPath(opts.bin), ...opts.env },
+    env: { ...baseEnv(), PATH: harnessPath(opts.bin), ...opts.env },
     detached: true,
     stdio: [opts.stdin ?? "pipe", "pipe", "pipe"],
   });

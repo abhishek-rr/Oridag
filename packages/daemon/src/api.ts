@@ -4,12 +4,14 @@ import { extname } from "node:path";
 import type { Engine } from "./engine.js";
 import type { OridagEvent } from "./events.js";
 import { ApiError, badRequest, notFound } from "./errors.js";
+import type { LoginManager } from "./login.js";
 
 export interface ApiContext {
   engine: Engine;
   version: string;
   startedAt: number;
   detect(): Promise<unknown>;
+  logins: LoginManager;
   exitSafeMode(): void;
   scheduleInfo(): unknown;
   onShutdown?(): void;
@@ -56,6 +58,10 @@ export function createApi(ctx: ApiContext): Server {
   add("POST", "/v1/safe-mode/exit", () => { ctx.exitSafeMode(); return { safeMode: false }; });
   add("POST", "/v1/shutdown", () => { setTimeout(() => ctx.onShutdown?.(), 50); return { ok: true }; });
   add("GET", "/v1/harnesses", () => ctx.detect());
+  add("GET", "/v1/harnesses/:id/login", (_r, p) => ctx.logins.get(p.id));
+  add("POST", "/v1/harnesses/:id/login", (_r, p) => ctx.logins.start(p.id));
+  add("POST", "/v1/harnesses/:id/login/code", (_r, p, b) => ctx.logins.sendCode(p.id, body<{ code?: unknown }>(b).code));
+  add("DELETE", "/v1/harnesses/:id/login", (_r, p) => ctx.logins.cancel(p.id));
   add("GET", "/v1/settings", () => engine.settings());
   add("PUT", "/v1/settings", (_r, _p, b) => engine.updateSettings(body(b)));
   add("GET", "/v1/schedules", () => ctx.scheduleInfo());

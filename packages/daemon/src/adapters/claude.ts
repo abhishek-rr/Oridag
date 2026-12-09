@@ -4,11 +4,26 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
-import { execVersion, selfNodeEnv, spawnHarness, which } from "./proc.js";
+import type { Adapter, AdapterContext, AttemptResult, AuthStatus } from "./types.js";
+import { execStatus, execVersion, selfNodeEnv, spawnHarness, which } from "./proc.js";
 
 const RELAY = fileURLToPath(new URL("./approval-relay.mjs", import.meta.url));
-const AUTH_RE = /(invalid api key|please run \/login|not logged in|authentication_error|oauth token (has )?expired|credit balance is too low)/i;
+/** What `claude` prints when its login is missing, expired or revoked. */
+export const CLAUDE_AUTH_RE = /(invalid api key|run \/login|not logged in|authentication_error|failed to authenticate|oauth (token|session) (has )?(expired|been revoked)|could not be refreshed|claude auth login|invalid bearer token)/i;
+const CREDIT_RE = /credit balance is too low/i;
+export const CLAUDE_SIGN_IN_ERROR = "Claude Code isn't signed in: its saved login on this computer expired or was removed. Sign in again (Settings → Harnesses, or run `claude auth login` in a terminal), then retry the step.";
+
+/** Read `claude auth status` (JSON by default). Older CLIs without the command come back as unknown. */
+export function parseClaudeAuth(code: number | null, stdout: string): AuthStatus {
+  let j: { loggedIn?: boolean; authMethod?: string; apiProvider?: string } | undefined;
+  try { j = JSON.parse(stdout); } catch { /* not JSON */ }
+  if (!j || typeof j.loggedIn !== "boolean") return { state: "unknown", detail: code === null ? "`claude auth status` did not answer" : "this Claude Code version can't report its sign-in; update it to check" };
+  if (!j.loggedIn) return { state: "signed_out" };
+  const provider = String(j.apiProvider ?? "");
+  const method = /bedrock/i.test(provider) ? "Amazon Bedrock" : /vertex/i.test(provider) ? "Google Vertex AI" : /foundry/i.test(provider) ? "Microsoft Foundry"
+    : /api.?key/i.test(String(j.authMethod)) ? "API key" : "Claude account";
+  return { state: "signed_in", method };
+}
 
 export function claudeArgs(ctx: Pick<AdapterContext, "model" | "taskDir" | "trust">, sessionId: string, mcpConfig: string): string[] {
   const args = [
@@ -42,7 +57,13 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
       const p = bin();
       if (!p) return { harness: "claude-code", available: false, problem: "claude not found on PATH", hint: "Install Claude Code (npm i -g @anthropic-ai/claude-code) and sign in by running `claude` once." };
       const v = await execVersion(p);
-      return v ? { harness: "claude-code", available: true, path: p, version: v } : { harness: "claude-code", available: false, path: p, problem: "claude --version failed" };
+      if (!v) return { harness: "claude-code", available: false, path: p, problem: "claude --version failed" };
+      const st = await execStatus(p, ["auth", "status", "--json"]);
+      return { harness: "claude-code", available: true, path: p, version: v, auth: parseClaudeAuth(st.code, st.stdout), login: { command: "claude auth login", inApp: true } };
+    },
+    login() {
+      const p = bin();
+      return p ? { bin: p, args: ["auth", "login"], command: "claude auth login", inApp: true } : null;
     },
     async run(ctx: AdapterContext): Promise<AttemptResult> {
       const p = bin();
@@ -80,12 +101,13 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
 
       let result: { is_error?: boolean; subtype?: string; result?: string } | undefined;
       let authProblem = false;
+      let noCredit = false;
       const proc = spawnHarness({
         bin: p, args: claudeArgs(ctx, sessionId, mcpConfig), cwd: ctx.cwd, logFile: ctx.logFile,
         env: { ...ctx.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(ctx.timeoutMs) },
         onStdoutLine: (l) => {
           let m: any;
-          try { m = JSON.parse(l); } catch { if (l.trim()) ctx.onEvent({ kind: "message", text: l }); if (AUTH_RE.test(l)) authProblem = true; return; }
+          try { m = JSON.parse(l); } catch { if (l.trim()) ctx.onEvent({ kind: "message", text: l }); if (CLAUDE_AUTH_RE.test(l)) authProblem = true; return; }
           if (m.type === "assistant") {
             for (const c of m.message?.content ?? []) {
               if (c.type === "text" && c.text?.trim()) ctx.onEvent({ kind: "message", text: c.text });
@@ -93,12 +115,13 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
             }
           } else if (m.type === "result") {
             result = m;
-            if (m.is_error && AUTH_RE.test(String(m.result ?? ""))) authProblem = true;
+            if (m.is_error && CLAUDE_AUTH_RE.test(String(m.result ?? ""))) authProblem = true;
+            if (m.is_error && CREDIT_RE.test(String(m.result ?? ""))) noCredit = true;
           } else if (m.type === "system" && m.subtype === "init") {
             ctx.onEvent({ kind: "status", text: `Session ${m.session_id ?? sessionId} (${m.model ?? "default model"})` });
           }
         },
-        onStderrLine: (l) => { if (AUTH_RE.test(l)) authProblem = true; if (l.trim()) ctx.onEvent({ kind: "stderr", text: l }); },
+        onStderrLine: (l) => { if (CLAUDE_AUTH_RE.test(l)) authProblem = true; if (l.trim()) ctx.onEvent({ kind: "stderr", text: l }); },
       });
       if (proc.child.pid) ctx.onSpawn(proc.child.pid);
       proc.write(ctx.prompt);
@@ -109,7 +132,8 @@ export function claudeAdapter(binOverride?: () => string | undefined): Adapter {
       ctx.signal.removeEventListener("abort", onAbort);
       relay.close();
       rmSync(dir, { recursive: true, force: true });
-      if (authProblem) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "auth_required", error: "Claude Code is not signed in. Run `claude` in a terminal and sign in." };
+      if (authProblem && !(code === 0 && result && !result.is_error)) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "auth_required", error: CLAUDE_SIGN_IN_ERROR };
+      if (noCredit) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "out_of_credit", error: "Your Anthropic account is out of credit. Add credit or switch accounts, then retry the step." };
       if (code === 0 && result && !result.is_error) return { ok: true, exitCode: 0, sessionRef: sessionId };
       if (/rate.?limit|429|overloaded|529/i.test(String(result?.result ?? ""))) return { ok: false, exitCode: code, sessionRef: sessionId, errorCode: "rate_limited", error: String(result?.result).slice(0, 500) };
       if (code === 0 && !result) return { ok: false, exitCode: 0, sessionRef: sessionId, errorCode: "no_result", error: "claude exited without a result" };

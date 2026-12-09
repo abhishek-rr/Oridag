@@ -19,6 +19,7 @@ This page records what was built against [DESIGN.md](design/DESIGN.md) and [IMPL
 | S7 (shell) | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API (including SSE); starts the daemon if needed, with the login shell's PATH; native folder picker; closing the window leaves runs going | Done |
 | — | Packaging: electron-builder (dmg and zip for macOS arm64/x64; AppImage and deb for Linux x64/arm64), daemon bundled into one file; GitHub Actions for CI (Linux, macOS) and tagged releases | Done; see below |
 | S8 | `oridag` CLI: every command in the README, `--json`, documented exit codes; `oridag ui` local server (token cookie, Host and Origin checks) | Done |
+| — | Harness sign-in: detection reads `claude auth status`, `codex login status` and `kiro-cli whoami`; sign-in failures become `auth_required` (not retried) with a clear message; Settings warning and sidebar mark; **Sign in** runs `claude auth login` / `codex login` from the daemon (URL and pasted code relayed, nothing stored), Kiro gets the terminal command; inherited Claude Code session variables are dropped from harness processes | Done |
 | S9 | Schedules: cron with IANA timezone (croner), misfire `skip` / `run_once`, overlap `allow` / `skip_if_running` / `queue`; new scheduled workflows start disabled | Done |
 
 S3, DAG scheduler and Task:
@@ -41,7 +42,7 @@ S4, recovery, safe mode and service files:
 
 ## How it was checked
 
-- **Automated tests** (`pnpm test`): 103 tests across schema, daemon, adapters, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
+- **Automated tests** (`pnpm test`): 116 tests across schema, daemon, adapters, sign-in, schedules, edge cases and CLI. They drive a real daemon over its socket, with a real child process per step. Coverage includes:
   - DAG order and fan-in.
   - Dedupe on request ID.
   - Retries, timeouts, cancel and pause.
@@ -53,6 +54,7 @@ S4, recovery, safe mode and service files:
   - Path traversal, oversized bodies, YAML alias bombs.
   - Unicode, secret redaction, symlinked outputs.
   - Schedules with an injected clock, including DST.
+  - Sign-in: status parsing for each CLI, the exact "OAuth session expired" message, a run that fails signed-out and succeeds on retry after an in-app sign-in (pasted code and browser callback), failure and cancel, the timeout, and the session-variable filter.
 - **Adapter protocol tests** use stand-in CLIs that speak each harness's protocol:
   - Claude: stream-json, plus a real MCP round trip through the approval relay.
   - Codex: ACP JSON-RPC, including permission requests and `session/cancel`.
@@ -94,5 +96,6 @@ S4, recovery, safe mode and service files:
   - F1: version-range gating of harness CLIs. Detection shows the version but does not refuse any.
   - E4: performance targets with 10k runs. Keyset paging exists but was not benchmarked.
 - **macOS packages.** The .dmg is built only on the macOS runner in GitHub Actions, and has not been opened on a Mac yet. It is ad-hoc signed until the signing secrets are added; then it is signed and notarized.
+- **Sign-in on real CLIs.** `claude auth login` was run through Oridag here (with a scratch home folder, canceled before signing in): it found the sign-in URL and the code prompt. A full sign-in, and the browser opening from the launchd service on macOS, weren't done. `codex login status` / `codex login` and `kiro-cli whoami` follow their documented behavior but weren't run (not installed here); an unexpected answer shows as "Sign-in not checked" rather than a false warning.
 - **Native folder picker.** Wired through the preload and checked to be exposed; the dialog itself wasn't clicked through (no desktop session here).
 - **Test harness quirk.** In the Electron test, Playwright waits on a pipe that the detached daemon inherits. The app itself quits normally.

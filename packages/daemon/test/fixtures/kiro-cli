@@ -4,6 +4,10 @@ import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("kiro-cli 1.2.3"); process.exit(0); }
+if (args[0] === "whoami") {
+  if ((await import("node:fs")).existsSync(`${process.env.HOME}/.fake-signed-out`)) { console.error("\x1b[31merror\x1b[0m: Not logged in"); process.exit(1); }
+  console.log("Logged in with Builder ID"); process.exit(0);
+}
 const prompt = args[args.length - 1];
 if (!args.includes("--trust-all-tools") || !args.includes("--no-interactive")) { console.error("missing flags"); process.exit(2); }
 const dir = join(process.env.HOME, ".kiro", "sessions", "cli");

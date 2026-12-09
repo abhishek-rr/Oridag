@@ -44,7 +44,7 @@ Daemon
   stop                      Stop the daemon
   status                    Show daemon status
   daemon                    Run the daemon in the foreground
-  doctor                    Check harness CLIs (Claude Code, Codex, Kiro)
+  doctor                    Check harness CLIs (Claude Code, Codex, Kiro) and their sign-in
   service install|uninstall|print   Manage the login service (launchd / systemd)
   ui [--port N] [--no-open] Open the web UI on 127.0.0.1
 
@@ -160,8 +160,13 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
 
       case "doctor": {
         const d = await client.get<any[]>("/v1/harnesses");
-        print(d.map((x) => `${x.available ? c.green("✓") : c.red("✗")} ${x.harness.padEnd(12)} ${x.available ? `${x.version ?? ""}  ${c.dim(x.path ?? "")}` : `${x.problem}${x.hint ? `\n    ${c.dim(x.hint)}` : ""}`}`).join("\n"), d);
-        return d.some((x) => x.available) ? 0 : EXIT.error;
+        const signin = (x: any) => !x.available || !x.auth ? "" :
+          x.auth.state === "signed_in" ? `\n    ${c.dim(`signed in${x.auth.method ? ` (${x.auth.method})` : ""}`)}` :
+          x.auth.state === "signed_out" ? `\n    ${c.yellow("! not signed in")} — run ${c.bold(x.login?.command ?? "its login command")} to sign in` :
+          `\n    ${c.dim(`sign-in not checked: ${x.auth.detail ?? "unknown"}`)}`;
+        const mark = (x: any) => !x.available ? c.red("✗") : x.auth?.state === "signed_out" ? c.yellow("!") : c.green("✓");
+        print(d.map((x) => `${mark(x)} ${x.harness.padEnd(12)} ${x.available ? `${x.version ?? ""}  ${c.dim(x.path ?? "")}${signin(x)}` : `${x.problem}${x.hint ? `\n    ${c.dim(x.hint)}` : ""}`}`).join("\n"), d);
+        return d.some((x) => x.available && x.auth?.state !== "signed_out") ? 0 : EXIT.error;
       }
 
       case "service": {

@@ -778,7 +778,7 @@ export class Engine {
       } else if (result.errorCode === "interrupted") {
         this.setStep(sr, { status: rs.idempotent ? "ready" : "interrupted", error: result.error, error_code: "interrupted", ready_at: now });
       } else {
-        const retryable = !["permission_denied", "harness_missing", "auth_required"].includes(result.errorCode ?? "");
+        const retryable = !["permission_denied", "harness_missing", "auth_required", "out_of_credit"].includes(result.errorCode ?? "");
         const k = n - sr.retry_base;
         if (retryable && k <= rs.retry.max) {
           const delay = Math.min(rs.retry.maxMs, rs.retry.initialMs * Math.pow(rs.retry.factor, k - 1));

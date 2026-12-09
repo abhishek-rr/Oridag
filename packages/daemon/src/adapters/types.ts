@@ -59,6 +59,29 @@ export interface Detection {
   version?: string;
   problem?: string;
   hint?: string;
+  /** Whether the CLI has a usable login. Absent when the harness isn't installed or can't be checked. */
+  auth?: AuthStatus;
+  /** How to sign in: the terminal command, and whether Oridag can run it for the user (POST /v1/harnesses/:id/login). */
+  login?: { command: string; inApp: boolean };
+}
+
+export interface AuthStatus {
+  state: "signed_in" | "signed_out" | "unknown";
+  /** Short, non-secret description: "Claude account", "API key", "ChatGPT"... */
+  method?: string;
+  /** Why the state is unknown, for display. */
+  detail?: string;
+}
+
+/** A login command Oridag can run on the user's behalf. */
+export interface LoginCommand {
+  bin: string;
+  args: string[];
+  /** The same command, as the user would type it in a terminal. */
+  command: string;
+  /** False when the CLI needs a real terminal (menus, prompts): Oridag only shows the command. */
+  inApp: boolean;
+  env?: Record<string, string>;
 }
 
 export interface Adapter {
@@ -66,6 +89,8 @@ export interface Adapter {
   label: string;
   supportsAsk: boolean;
   detect(): Promise<Detection>;
+  /** The CLI's own sign-in command, if it has one. Oridag never sees the credentials: the CLI stores them. */
+  login?(): LoginCommand | null;
   run(ctx: AdapterContext): Promise<AttemptResult>;
   /** Shell command the user can paste to open the session natively. */
   nativeCommand(sessionRef: string, cwd: string): string | null;

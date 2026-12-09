@@ -43,7 +43,7 @@ function ensureSource() {
   if (source || typeof EventSource === "undefined") return;
   source = new EventSource(base + "/v1/events");
   const types = ["run.created", "run.updated", "step.updated", "attempt.updated", "attempt.output", "intervention.created",
-    "intervention.updated", "task.updated", "workflow.updated", "workflow.deleted", "settings.updated", "daemon.updated", "schedule.skipped"];
+    "intervention.updated", "task.updated", "workflow.updated", "workflow.deleted", "settings.updated", "daemon.updated", "schedule.skipped", "harness.login", "harness.updated"];
   const handle = (ev: MessageEvent) => { try { const e = JSON.parse(ev.data) as LiveEvent; listeners.forEach((l) => l(e)); } catch { /* ignore */ } };
   for (const t of types) source.addEventListener(t, handle as EventListener);
   source.onopen = () => { setConnected(true); listeners.forEach((l) => l({ seq: 0, type: "reconnected", data: {}, ts: Date.now() })); };

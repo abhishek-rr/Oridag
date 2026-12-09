@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,20 @@ describe("harness detection", () => {
     expect(by.codex).toMatchObject({ available: true });
     expect(by.kiro).toMatchObject({ available: true, version: "kiro-cli 1.2.3" });
   });
+
+  it("reports whether each CLI is signed in, and how to sign in", async () => {
+    const by = async () => Object.fromEntries((await e.c.get("/v1/harnesses")).map((x: any) => [x.harness, x]));
+    let d = await by();
+    expect(d["claude-code"]).toMatchObject({ auth: { state: "signed_in", method: "Claude account" }, login: { command: "claude auth login", inApp: true } });
+    expect(d.codex).toMatchObject({ auth: { state: "signed_in", method: "ChatGPT" }, login: { command: "codex login", inApp: true } });
+    expect(d.kiro).toMatchObject({ auth: { state: "signed_in", method: "Builder ID" }, login: { command: "kiro-cli login", inApp: false } });
+    const marker = join(process.env.HOME!, ".fake-signed-out");
+    writeFileSync(marker, "");
+    try {
+      d = await by();
+      for (const h of ["claude-code", "codex", "kiro"]) expect(d[h], h).toMatchObject({ available: true, auth: { state: "signed_out" } });
+    } finally { rmSync(marker); }
+  });
 });
 
 describe("claude adapter", () => {
@@ -82,6 +96,18 @@ describe("claude adapter", () => {
     const r = await runTo(e.c, (await run((await make("claude-code", "NOT_LOGGED_IN", "    retry: { max: 2 }\n")).id)).id);
     expect(r.steps[0].errorCode).toBe("auth_required");
     expect(r.steps[0].attemptCount).toBe(1);
+  });
+
+  it("explains an expired login instead of passing the raw error on", async () => {
+    const r = await runTo(e.c, (await run((await make("claude-code", "OAUTH_EXPIRED", "    retry: { max: 2 }\n")).id)).id);
+    expect(r.steps[0]).toMatchObject({ errorCode: "auth_required", attemptCount: 1 });
+    expect(r.error).toContain("Claude Code isn't signed in");
+    expect(r.error).toContain("claude auth login");
+  });
+
+  it("does not retry when the account is out of credit", async () => {
+    const r = await runTo(e.c, (await run((await make("claude-code", "NO_CREDIT", "    retry: { max: 2 }\n")).id)).id);
+    expect(r.steps[0]).toMatchObject({ errorCode: "out_of_credit", attemptCount: 1 });
   });
 });
 

@@ -66,6 +66,10 @@ async function ensureDaemon() {
 }
 
 const openUpstreams = new Set();
+// The daemon may answer before a large body is fully written; don't let the late EPIPE crash the app.
+// Once per socket: keep-alive reuses sockets across requests.
+const guarded = new WeakSet();
+function guardSocket(s) { if (guarded.has(s)) return; guarded.add(s); s.on("error", () => {}); }
 function proxy(request) {
   const url = new URL(request.url);
   return new Promise((resolve) => {
@@ -77,8 +81,7 @@ function proxy(request) {
       resolve(new Response(Readable.toWeb(res), { status: res.statusCode, headers: h }));
     });
     openUpstreams.add(up);
-    // The daemon may answer before a large body is fully written; don't let the late EPIPE crash the app.
-    up.on("socket", (s) => s.on("error", () => {}));
+    up.on("socket", guardSocket);
     up.on("close", () => openUpstreams.delete(up));
     up.on("error", () => resolve(new Response(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } }), { status: 502, headers: { "content-type": "application/json" } })));
     if (request.body) request.arrayBuffer().then((b) => { up.end(Buffer.from(b)); });

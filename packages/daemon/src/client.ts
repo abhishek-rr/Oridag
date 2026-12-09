@@ -1,5 +1,17 @@
 import { request } from "node:http";
 
+/**
+ * The daemon may answer (e.g. 413) and close before a large body is fully written; Node then detaches the
+ * socket from the request, so the leftover write's EPIPE would surface as an uncaught exception. Catch it on
+ * the socket, once per socket: keep-alive reuses sockets across requests.
+ */
+const guarded = new WeakSet<object>();
+function guardSocket(s: import("node:net").Socket) {
+  if (guarded.has(s)) return;
+  guarded.add(s);
+  s.on("error", () => { /* reported through the request, or already answered */ });
+}
+
 export class ClientError extends Error {
   constructor(public status: number, public code: string, message: string, public details?: unknown) { super(message); }
 }
@@ -27,9 +39,7 @@ export class OridagClient {
         });
       });
       r.on("error", (e: NodeJS.ErrnoException) => reject(new ClientError(0, "unavailable", e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "oridagd is not running" : e.message)));
-      // The daemon may answer (e.g. 413) and close before a large body is fully written. Node then detaches
-      // the socket from the request, so the leftover write's EPIPE would surface as an uncaught exception.
-      r.on("socket", (s) => s.on("error", () => { /* reported through the request or already answered */ }));
+      r.on("socket", guardSocket);
       if (data) r.write(data);
       r.end();
     });

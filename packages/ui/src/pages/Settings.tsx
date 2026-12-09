@@ -2,10 +2,18 @@ import { useEffect, useState } from "react";
 import { post, put, useResource } from "../api";
 import { Icon } from "../icons";
 import { HARNESS_LABEL, Skeleton, toast, toastError } from "../components/ui";
+import { SignInNotice, signedOut, useHarnesses, type Detection } from "../components/SignIn";
+
+function SignInStatus({ h }: { h: Detection }) {
+  if (!h.auth) return null;
+  if (h.auth.state === "signed_in") return <> · <span style={{ color: "var(--green)" }}>Signed in</span>{h.auth.method ? ` (${h.auth.method})` : ""}</>;
+  if (h.auth.state === "signed_out") return <> · <strong style={{ color: "var(--amber)" }}>Not signed in</strong></>;
+  return <> · <span title={h.auth.detail}>Sign-in not checked</span></>;
+}
 
 export function SettingsPage() {
   const { data: s, reload } = useResource<any>("/v1/settings", (e) => e.type === "settings.updated");
-  const { data: harnesses, reload: redetect, loading: detecting } = useResource<any[]>("/v1/harnesses");
+  const { data: harnesses, reload: redetect, loading: detecting } = useHarnesses();
   const { data: health, reload: reHealth } = useResource<any>("/v1/health", (e) => e.type === "daemon.updated");
   const { data: schedules } = useResource<any[]>("/v1/schedules", (e) => e.type.startsWith("workflow."));
   const [form, setForm] = useState<any>(null);
@@ -22,14 +30,23 @@ export function SettingsPage() {
       )}
 
       <div className="section-title">Harnesses</div>
+      {signedOut(harnesses).map((h) => (
+        <SignInNotice key={h.harness} harness={h.harness} onDone={() => void redetect()} testId={`signin-notice-${h.harness}`}>
+          <strong>{HARNESS_LABEL[h.harness] ?? h.harness} isn't signed in.</strong> Steps that use it will fail until you sign in.
+          {h.login && !h.login.inApp && <> Run <span className="mono">{h.login.command}</span> in a terminal.</>}
+        </SignInNotice>
+      ))}
       <div className="list" style={{ marginBottom: 6 }}>
-        {!harnesses ? <div className="row"><div className="skeleton" /></div> : harnesses.map((h) => (
-          <div key={h.harness} className="row" style={{ gridTemplateColumns: "20px 140px 1fr" }}>
-            <span style={{ color: h.available ? "var(--green)" : "var(--red)" }}><Icon name={h.available ? "check" : "x"} /></span>
-            <span className="title">{HARNESS_LABEL[h.harness] ?? h.harness}</span>
-            <span className="meta" style={{ whiteSpace: "normal" }}>{h.available ? <>{h.version} <span className="mono">{h.path}</span></> : <>{h.problem}{h.hint && <><br />{h.hint}</>}</>}</span>
-          </div>
-        ))}
+        {!harnesses ? <div className="row"><div className="skeleton" /></div> : harnesses.map((h) => {
+          const warn = h.available && h.auth?.state === "signed_out";
+          return (
+            <div key={h.harness} className="row" style={{ gridTemplateColumns: "20px 140px 1fr" }} data-testid={`harness-${h.harness}`}>
+              <span style={{ color: !h.available ? "var(--red)" : warn ? "var(--amber)" : "var(--green)" }}><Icon name={!h.available ? "x" : warn ? "alert" : "check"} /></span>
+              <span className="title">{HARNESS_LABEL[h.harness] ?? h.harness}</span>
+              <span className="meta" style={{ whiteSpace: "normal" }}>{h.available ? <>{h.version}<SignInStatus h={h} /> <span className="mono">{h.path}</span></> : <>{h.problem}{h.hint && <><br />{h.hint}</>}</>}</span>
+            </div>
+          );
+        })}
       </div>
       <div className="h-stack" style={{ justifyContent: "flex-end", marginBottom: 8 }}><button className="btn sm ghost" disabled={detecting} onClick={() => redetect()}><Icon name="retry" size={13} /> Check again</button></div>
 

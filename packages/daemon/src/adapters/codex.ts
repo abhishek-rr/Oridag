@@ -1,5 +1,5 @@
-import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
-import { execVersion, spawnHarness, which } from "./proc.js";
+import type { Adapter, AdapterContext, AttemptResult, AuthStatus } from "./types.js";
+import { execStatus, execVersion, spawnHarness, which } from "./proc.js";
 import { JsonRpcPeer } from "./acp.js";
 import { shq } from "./claude.js";
 
@@ -15,6 +15,15 @@ export function codexAcpCommand(override?: string): { bin: string; args: string[
   return npx ? { bin: npx, args: ["-y", CODEX_ACP_PACKAGE] } : null;
 }
 
+export const CODEX_SIGN_IN_ERROR = "Codex isn't signed in on this computer. Sign in (Settings → Harnesses, or run `codex login` in a terminal), then retry the step.";
+
+/** Read `codex login status`: exit 0 when signed in. Its output can include a masked API key, so only the method is kept. */
+export function parseCodexAuth(code: number | null, out: string): AuthStatus {
+  if (code === 0) return { state: "signed_in", method: /chatgpt/i.test(out) ? "ChatGPT" : /api key/i.test(out) ? "API key" : undefined };
+  if (/not logged in|no credentials|codex login/i.test(out)) return { state: "signed_out" };
+  return { state: "unknown", detail: code === null ? "`codex login status` did not answer" : "this Codex version can't report its sign-in" };
+}
+
 export function codexAdapter(paths: () => { codex?: string; acp?: string } = () => ({})): Adapter {
   return {
     id: "codex",
@@ -26,7 +35,12 @@ export function codexAdapter(paths: () => { codex?: string; acp?: string } = () 
       const v = await execVersion(codex);
       const acp = codexAcpCommand(paths().acp);
       if (!acp) return { harness: "codex", available: false, path: codex, version: v ?? undefined, problem: "codex-acp not found and npx is unavailable", hint: `npm i -g ${CODEX_ACP_PACKAGE}` };
-      return { harness: "codex", available: true, path: codex, version: v ?? undefined };
+      const st = await execStatus(codex, ["login", "status"]);
+      return { harness: "codex", available: true, path: codex, version: v ?? undefined, auth: parseCodexAuth(st.code, st.stdout + "\n" + st.stderr), login: { command: "codex login", inApp: true } };
+    },
+    login() {
+      const codex = paths().codex || which("codex");
+      return codex ? { bin: codex, args: ["login"], command: "codex login", inApp: true } : null;
     },
     async run(ctx: AdapterContext): Promise<AttemptResult> {
       const codex = paths().codex || which("codex");
@@ -99,7 +113,7 @@ export function codexAdapter(paths: () => { codex?: string; acp?: string } = () 
         return {
           ok: false, exitCode: proc.child.exitCode, sessionRef: sessionId,
           errorCode: auth ? "auth_required" : ctx.signal.aborted ? "canceled" : "agent_error",
-          error: auth ? "Codex is not signed in. Run `codex login` in a terminal." : `${msg}${stderrTail.length ? ` — ${stderrTail.slice(-3).join(" | ")}` : ""}`,
+          error: auth ? CODEX_SIGN_IN_ERROR : `${msg}${stderrTail.length ? ` — ${stderrTail.slice(-3).join(" | ")}` : ""}`,
         };
       } finally {
         ctx.signal.removeEventListener("abort", onAbort);

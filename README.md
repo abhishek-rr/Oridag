@@ -61,7 +61,7 @@ pnpm oridag start
 pnpm oridag doctor
 ```
 
-`oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found.
+`oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found and whether each one is signed in.
 
 To try an example from the CLI, set `workingDirectory` in it to one of your projects, then:
 
@@ -109,7 +109,7 @@ pnpm oridag service install
   - YAML is only for moving workflows around: **Export as YAML** in the editor's menu, **Import** on the Workflows page.
 - **Inbox.** Every open approval and question across all runs.
 - **Settings.**
-  - Harness detection.
+  - Harness detection, including whether each CLI is signed in. A harness that isn't gets a warning here and a mark on **Settings** in the sidebar.
   - Default working directory, harness and timeouts.
   - Concurrency limits.
   - CLI paths.
@@ -117,6 +117,17 @@ pnpm oridag service install
   - Leaving safe mode.
 
 It works in light and dark mode.
+
+### Signing in to a harness
+
+Oridag uses each CLI's own login; it never sees your credentials. When a CLI's login is missing or has expired (for example, Claude Code's saved login couldn't be refreshed), Settings shows a warning, and a step that fails because of it says so, with a **Sign in** button instead of the raw error. Retry the step after signing in; Oridag doesn't retry these failures by itself.
+
+- **Claude Code and Codex.** **Sign in** runs `claude auth login` or `codex login` for you. The CLI opens your browser and finishes the sign-in through its own local callback. If no browser opens, the dialog links to the sign-in page, and it has a box for the code the page shows when the redirect can't reach the CLI.
+- **Kiro.** `kiro-cli login` asks which kind of account to use, so run it in a terminal; the dialog shows the command.
+
+Or sign in from a terminal: `claude auth login`, `codex login`, `kiro-cli login`. Then **Check again** on the Settings page.
+
+A daemon started from inside a Claude Code session (a terminal in the desktop app, or an agent's shell) ignores the variables that session sets for its children, such as `CLAUDE_CODE_ENTRYPOINT`, so harnesses behave as if started from a plain terminal. Your own settings, such as `ANTHROPIC_API_KEY` or `CLAUDE_CODE_USE_BEDROCK`, are kept.
 
 ## CLI
 
