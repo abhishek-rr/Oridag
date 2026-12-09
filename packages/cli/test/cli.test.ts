@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
@@ -112,6 +112,49 @@ describe("cli", () => {
   it("service print renders a unit for this platform", async () => {
     const r = await run("service", "print");
     expect(r.out).toMatch(process.platform === "darwin" ? /<plist/ : /\[Service\][\s\S]*RestartPreventExitStatus=75/);
+  });
+});
+
+describe("moving workflows between machines", () => {
+  it("apply --dir points the workflow at a folder on this machine and leaves the file alone", async () => {
+    const f = join(dir, "from-laptop.yaml");
+    const text = "# made on my laptop\n" + yaml("Moved", "  s:\n    prompt: \"@cwrite out.txt # here\"\n").replace(project, "/Users/someone/code/app");
+    writeFileSync(f, text);
+    const warned = await run("apply", "-f", f);
+    expect(warned.code).toBe(0);
+    expect(warned.err).toContain("/Users/someone/code/app does not exist on this machine");
+
+    const r = await run("apply", "-f", f, "--dir", project, "--json");
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).definition.defaults.workingDirectory).toBe(project);
+    expect(readFileSync(f, "utf8")).toBe(text);
+    const exported = await run("export", "Moved");
+    expect(exported.out).toContain("# made on my laptop");
+    expect(exported.out).toContain(`workingDirectory: ${project}`);
+
+    expect((await run("apply", "-f", f, "--dir", join(dir, "missing"))).code).toBe(EXIT.notFound);
+  });
+
+  it("settings shows, sets and unsets values", async () => {
+    const shown = await run("settings");
+    expect(shown.out).toMatch(/maxConcurrent\s+\d/);
+    expect(shown.out).toContain("fresh folder for each run");
+
+    expect((await run("settings", "set", "defaults.workingDirectory", project)).out).toBe(`defaults.workingDirectory = ${project}`);
+    expect(d.engine.settings().defaults.workingDirectory).toBe(project);
+    expect((await run("settings", "get", "defaults.workingDirectory")).out).toBe(project);
+    expect((await run("settings", "set", "maxConcurrent", "3")).code).toBe(0);
+    expect(d.engine.settings().maxConcurrent).toBe(3);
+    expect((await run("settings", "set", "defaults.timeout", "45m")).code).toBe(0);
+
+    expect((await run("settings", "unset", "defaults.workingDirectory")).code).toBe(0);
+    expect(d.engine.settings().defaults.workingDirectory).toBeUndefined();
+    expect(d.engine.settings().defaults.timeout).toBe("45m");
+
+    expect((await run("settings", "set", "defaults.timeout", "soon")).code).not.toBe(0);
+    expect((await run("settings", "set", "nope", "1")).code).toBe(EXIT.usage);
+    expect((await run("settings", "unset", "maxConcurrent")).code).toBe(EXIT.usage);
+    expect((await run("settings", "get", "nope")).code).toBe(EXIT.notFound);
   });
 });
 

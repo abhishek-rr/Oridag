@@ -100,6 +100,7 @@ export function useResource<T>(path: string | null, refreshOn?: (e: LiveEvent) =
 export interface StepView {
   id: string; stepId: string; name: string; status: string; held: boolean; harness: string; attemptCount: number;
   nextRetryAt: number | null; error: string | null; errorCode: string | null; sessionRef: string | null; nativeCommand: string | null;
+  workingDirectory: string | null; inWorkspace: boolean;
   outputs: Record<string, { file: string; digest: string | null }> | null; startedAt: number | null; endedAt: number | null;
   dependsOn: string[]; attempts: { id: string; n: number; status: string; error: string | null; startedAt: number; endedAt: number | null }[];
 }

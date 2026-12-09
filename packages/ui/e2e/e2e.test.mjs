@@ -67,9 +67,9 @@ test("editor: canvas first, step settings in a side pane, no YAML", async () => 
   assert.equal(await page.locator("textarea[data-testid=yaml]").count(), 0);
   assert.equal(await page.locator("[data-testid=side-pane]").count(), 0);
   assert.equal(await page.locator("text=does not exist").count(), 0);
-  // With no default folder in Settings, the editor asks for one instead of warning about a placeholder.
-  await page.waitForSelector("[data-testid=folder-banner]");
-  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('to fix')");
+  // A project folder is optional, so nothing asks for one; the only problem is that there are no steps yet.
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('1 to fix')");
+  assert.equal(await page.locator("text=project folder").count(), 0);
   assert.equal(await page.locator("[data-testid=save]").isDisabled(), true);
 
   // First step: click the placeholder, fill in the form.
@@ -85,7 +85,7 @@ test("editor: canvas first, step settings in a side pane, no YAML", async () => 
   await page.fill("[data-testid=step-name]", "Decide");
   await page.press("[data-testid=step-name]", "Enter");
   await page.waitForSelector(".node[data-step=decide]");
-  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('2 to fix')"); // the folder, and Decide's prompt
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('1 to fix')"); // Decide's prompt
   await page.click("[data-testid=validity]");
   assert.match(await page.locator("[data-testid=problems]").innerText(), /Decide\s*Write a prompt/);
   await page.locator("[data-testid=problems] .problem", { hasText: "Decide" }).click();
@@ -111,7 +111,6 @@ test("editor: canvas first, step settings in a side pane, no YAML", async () => 
   await page.fill("[data-testid=wf-folder]", project);
   await page.selectOption("[data-testid=wf-harness]", "fake");
   await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('Ready')");
-  assert.equal(await page.locator("[data-testid=folder-banner]").count(), 0);
 
   // Undo and redo with the keyboard (focus off the form).
   await page.click(".react-flow__pane");
@@ -163,25 +162,30 @@ test("export and import YAML from the menus", async () => {
   await page.waitForSelector("text=Research");
 });
 
-test("a default folder in Settings means no folder prompt", async () => {
-  d.engine.updateSettings({ defaults: { ...d.engine.settings().defaults, workingDirectory: project } });
+test("leaving an untouched new workflow doesn't ask about unsaved changes", async () => {
   await page.click("a.nav:has-text('Workflows')");
   await page.click("[data-testid=new-workflow]");
   await page.waitForSelector("[data-testid=start-node]");
   await page.waitForTimeout(400);
-  assert.equal(await page.locator("[data-testid=folder-banner]").count(), 0);
-  // Leaving an untouched new workflow doesn't ask about unsaved changes.
   const before = dialogs.length;
   await page.click("a.nav:has-text('Runs')");
   await page.waitForSelector(".page-head h1:has-text('Runs')");
   assert.equal(dialogs.length, before);
-  d.engine.updateSettings({ defaults: { ...d.engine.settings().defaults, workingDirectory: undefined } });
-  await page.click("a.nav:has-text('Workflows')");
+});
+
+test("a workflow with no project folder runs in its own workspace", async () => {
+  const w = d.engine.createWorkflow({ yaml: YAML("Scratch").replace(/  workingDirectory: .*\n/, "").replace(/triggers:[\s\S]*?steps:/, "steps:").replace(/steps:[\s\S]*/, `steps:\n  only:\n    prompt: "@cwrite notes.md # hi"\n`) }).workflow;
+  const r = d.engine.startRun(w.id, {}).run;
+  await page.goto(`${ui.url.split("?")[0]}#/runs/${r.id}/only`);
+  await page.waitForSelector(".run-head .pill:has-text('Succeeded')", { timeout: 10000 });
+  await page.click(".tabs button:has-text('Overview')");
+  await page.waitForSelector(".kv:has-text(\"This run's workspace\")");
+  assert.equal(existsSync(join(d.engine.workspace(r.id), "notes.md")), true);
 });
 
 test("run with inputs, approve, see the Task, edit it", async () => {
   await page.click("a.nav:has-text('Workflows')");
-  await page.click("button:has-text('Run')");
+  await page.click(`[data-testid=run-${d.engine.listWorkflows().find((w) => w.name === "Research").id}]`);
   await page.click("[data-testid=start-run]");
   await page.waitForSelector("text=required"); // missing input reported inline
   await page.fill("#in-topic", "databases");

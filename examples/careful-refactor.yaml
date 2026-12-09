@@ -4,7 +4,7 @@ kind: Workflow
 metadata:
   name: Careful refactor
 defaults:
-  workingDirectory: /path/to/your/project   # change me
+  workingDirectory: /path/to/your/project   # change me, or use: oridag apply -f <file> --dir <project>
 steps:
   plan:
     prompt: Propose a refactor plan for the largest module. Write it to artifacts/plan.md; do not edit code.

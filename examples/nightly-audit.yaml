@@ -5,7 +5,7 @@ metadata:
   name: Nightly dependency audit
 defaults:
   harness: claude-code
-  workingDirectory: /path/to/your/project   # change me
+  workingDirectory: /path/to/your/project   # change me, or use: oridag apply -f <file> --dir <project>
 triggers:
   - id: nightly
     type: schedule

@@ -71,3 +71,14 @@ export function formatDiagnostic(d: Diagnostic): string {
   const path = d.path.length ? `${d.path.join(".")}: ` : "";
   return `${loc}${d.severity}: ${path}${d.message} [${d.code}]`;
 }
+
+/**
+ * Set one value in a workflow's YAML text, keeping the rest of the file (comments, order, formatting) as it was.
+ * Used by `oridag apply --dir` to point an imported workflow at a folder on this machine.
+ */
+export function setYamlValue(text: string, path: (string | number)[], value: unknown): string {
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error(doc.errors[0].message);
+  doc.setIn(path, value);
+  return doc.toString();
+}

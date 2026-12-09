@@ -206,8 +206,6 @@ a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; 
 .canvas-tools { position: absolute; top: 14px; left: 14px; display: flex; gap: 8px; z-index: 5; }
 .canvas-tools .btn:not(.ghost) { box-shadow: var(--shadow); }
 .tool-group { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
-.canvas-banner { position: absolute; top: 14px; right: 14px; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); color: var(--text-2); font-weight: 500; white-space: nowrap; animation: rise .16s ease-out; }
-.canvas-banner svg { color: var(--accent-text); }
 .canvas-hint { position: absolute; right: 14px; bottom: 14px; color: var(--text-3); font-size: 12px; z-index: 5; }
 .canvas-hint.edge-hint { color: var(--text-2); background: var(--panel); border: 1px solid var(--line); padding: 5px 10px; border-radius: 8px; box-shadow: var(--shadow); }
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font: inherit; }

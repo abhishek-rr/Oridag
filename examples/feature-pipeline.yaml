@@ -6,7 +6,7 @@ metadata:
   description: Design a feature, build it, document it, and review the result.
 defaults:
   harness: claude-code
-  workingDirectory: /path/to/your/project   # change me
+  workingDirectory: /path/to/your/project   # change me, or use: oridag apply -f <file> --dir <project>
   timeout: 45m
 taskTitle: "Feature: ${inputs.feature}"
 triggers:

@@ -227,8 +227,8 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
             <input className="input" value={s.model ?? ""} placeholder="Agent default" onChange={(e) => set({ model: e.target.value || undefined }, "model")} />
           </Field>
         </div>
-        <Field label="Project folder" errors={at("workingDirectory")} hint={wd ? `Leave empty to use ${wd.v} (${from(wd.src)}).` : undefined}>
-          <FolderField value={s.workingDirectory ?? ""} onChange={(v) => set({ workingDirectory: v || undefined }, "wd")} placeholder={wd?.v ?? "Set one in workflow settings"} />
+        <Field label="Project folder" errors={at("workingDirectory")} hint={wd ? `Leave empty to use ${wd.v} (${from(wd.src)}).` : "Optional. Leave empty and the step works in a fresh folder for each run."}>
+          <FolderField value={s.workingDirectory ?? ""} onChange={(v) => set({ workingDirectory: v || undefined }, "wd")} placeholder={wd?.v ?? "A fresh folder for each run"} />
         </Field>
         <Field label="Permissions" errors={at("trust")} hint={trust === "ask" ? "The agent asks before running tools. Requests wait in the Inbox." : "The agent runs tools without asking. If the agent still needs permission, the step waits in the Inbox."}>
           <div className="seg">
@@ -408,8 +408,8 @@ export function WorkflowPanel({ def, update, diags, globals, harnesses }: { def:
           <textarea className="input" rows={2} value={def.metadata.description ?? ""} placeholder="Optional" onChange={(e) => update((d) => ({ ...d, metadata: { ...d.metadata, description: e.target.value || undefined } }), "desc")} />
         </Field>
         <Field label="Project folder" errors={at("defaults", "workingDirectory")}
-          hint={globals.workingDirectory ? `Leave empty to use ${globals.workingDirectory} (from Settings).` : "The folder the agents work in. Steps can override it."}>
-          <FolderField inputId="wf-folder" value={def.defaults?.workingDirectory ?? ""} onChange={(v) => setDefaults({ workingDirectory: v || undefined }, "wd")} placeholder={globals.workingDirectory ?? "/Users/you/code/project"} />
+          hint={globals.workingDirectory ? `Leave empty to use ${globals.workingDirectory} (from Settings).` : "The project the agents work on, if any. Leave empty and each run gets a fresh folder of its own. Steps can override it."}>
+          <FolderField inputId="wf-folder" value={def.defaults?.workingDirectory ?? ""} onChange={(v) => setDefaults({ workingDirectory: v || undefined }, "wd")} placeholder={globals.workingDirectory ?? "A fresh folder for each run"} />
         </Field>
       </Section>
       <Section title="Defaults for every step" summary={[def.defaults?.harness && HARNESS_LABEL[def.defaults.harness], def.defaults?.timeout].filter(Boolean).join(" · ") || "From Settings"}>

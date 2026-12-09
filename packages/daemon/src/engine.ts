@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { cpus, homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   parseWorkflowYaml, stringifyWorkflow, validateWorkflow, hasErrors, contentHash, resolveStep, validateInputs,
   renderTemplate, newId, parseDuration, type WorkflowDef, type ResolvedStep, type GlobalDefaults, type ManualTrigger, type Diagnostic,
@@ -57,7 +57,7 @@ interface StepRow {
 }
 
 export interface EngineOptions {
-  db: Database; events: EventLog; tasks: TaskService; logsDir: string;
+  db: Database; events: EventLog; tasks: TaskService; logsDir: string; workspacesDir?: string;
   adapters: Record<string, Adapter>; safeMode?: boolean; homeDir?: string;
 }
 
@@ -65,6 +65,7 @@ export class Engine {
   db: Database; events: EventLog; tasks: TaskService; adapters: Record<string, Adapter>;
   safeMode: boolean;
   private logsDir: string;
+  private workspacesDir: string;
   private active = new Map<string, ActiveAttempt>();
   private defCache = new Map<string, WorkflowDef>();
   private tickQueued = false;
@@ -74,7 +75,16 @@ export class Engine {
 
   constructor(o: EngineOptions) {
     this.db = o.db; this.events = o.events; this.tasks = o.tasks; this.adapters = o.adapters;
-    this.logsDir = o.logsDir; this.safeMode = !!o.safeMode; this.homeDir = o.homeDir ?? homedir();
+    this.logsDir = o.logsDir; this.workspacesDir = o.workspacesDir ?? join(dirname(o.logsDir), "workspaces"); this.safeMode = !!o.safeMode; this.homeDir = o.homeDir ?? homedir();
+  }
+
+  /** The folder a run's steps work in when no project folder is set: fresh for each run, shared by its steps. */
+  workspace(runId: string) { return join(this.workspacesDir, runId); }
+
+  /** Resolve a step, with the run's workspace standing in for a missing project folder. */
+  private resolveIn(def: WorkflowDef, stepId: string, defaults: Settings["defaults"], runId: string): ResolvedStep {
+    const rs = resolveStep(def, stepId, defaults);
+    return rs.workingDirectory ? rs : { ...rs, workingDirectory: this.workspace(runId) };
   }
 
   start() {
@@ -151,7 +161,7 @@ export class Engine {
     const check = (dir: string | undefined, path: (string | number)[]) => {
       if (typeof dir !== "string" || !dir || seen.has(dir) || !dir.startsWith("/")) return;
       seen.add(dir);
-      if (!existsSync(dir)) out.push({ severity: "warning", code: "working_dir_missing", message: `folder ${dir} does not exist on this machine`, path });
+      if (!existsSync(dir)) out.push({ severity: "warning", code: "working_dir_missing", message: `folder ${dir} does not exist on this machine, so steps that use it will fail`, path });
     };
     check(def.defaults?.workingDirectory, ["defaults", "workingDirectory"]);
     for (const [k, st] of Object.entries(def.steps ?? {})) check(st?.workingDirectory, ["steps", k, "workingDirectory"]);
@@ -161,6 +171,7 @@ export class Engine {
   createWorkflow(input: { yaml?: string; definition?: unknown }) {
     const r = this.parse(input);
     if (!r.def || hasErrors(r.diagnostics)) throw new ApiError(422, "invalid_workflow", "workflow has errors", r.diagnostics);
+    r.diagnostics.push(...this.folderWarnings(r.def));
     const id = r.def.metadata.id && /^[A-Za-z0-9_-]{1,64}$/.test(r.def.metadata.id) ? r.def.metadata.id : newId("wf");
     if (q.get(this.db, "SELECT 1 FROM workflows WHERE id=? AND deleted_at IS NULL", id)) throw conflict(`workflow ${id} already exists`);
     const now = Date.now();
@@ -193,6 +204,7 @@ export class Engine {
     if (ifMatch && ifMatch !== wf.current_revision_id) throw conflict("workflow was changed elsewhere; reload to see the latest", { currentRevision: wf.current_revision_id });
     const r = this.parse(input);
     if (!r.def || hasErrors(r.diagnostics)) throw new ApiError(422, "invalid_workflow", "workflow has errors", r.diagnostics);
+    r.diagnostics.push(...this.folderWarnings(r.def));
     const cur = q.get<{ hash: string; yaml: string }>(this.db, "SELECT hash, yaml FROM revisions WHERE id=?", wf.current_revision_id);
     // Layout-only edits replace the yaml of the current revision without creating a new one.
     if (cur && cur.hash === contentHash(r.def)) {
@@ -344,7 +356,7 @@ export class Engine {
     const def = this.def(r.revision_id);
     const settings = this.settings();
     const steps = q.all<StepRow>(this.db, "SELECT * FROM step_runs WHERE run_id=?", id).map((s) => {
-      const rs = def.steps[s.step_id] ? resolveStep(def, s.step_id, settings.defaults) : undefined;
+      const rs = def.steps[s.step_id] ? this.resolveIn(def, s.step_id, settings.defaults, id) : undefined;
       const attempts = q.all<Record<string, unknown>>(this.db, "SELECT * FROM attempts WHERE step_run_id=? ORDER BY n", s.id).map((a) => ({
         id: a.id, n: a.n, status: a.status, exitCode: a.exit_code, error: a.error, errorCode: a.error_code,
         sessionRef: a.session_ref, startedAt: a.started_at, endedAt: a.ended_at,
@@ -354,6 +366,7 @@ export class Engine {
         attemptCount: s.attempt_count, nextRetryAt: s.next_retry_at, error: s.error, errorCode: s.error_code,
         sessionRef: s.session_ref, outputs: s.outputs_json ? JSON.parse(s.outputs_json) : null,
         startedAt: s.started_at, endedAt: s.ended_at, dependsOn: rs?.dependsOn ?? [], attempts,
+        workingDirectory: rs?.workingDirectory ?? null, inWorkspace: !!rs && rs.workingDirectory === this.workspace(id),
         nativeCommand: s.session_ref && rs ? this.adapters[s.harness]?.nativeCommand(s.session_ref, rs.workingDirectory) ?? null : null,
       };
     });
@@ -586,7 +599,7 @@ export class Engine {
       if (this.active.size >= settings.maxConcurrent) return;
       const def = this.def(s.revision_id);
       if (!def.steps[s.step_id]) continue;
-      const rs = resolveStep(def, s.step_id, settings.defaults);
+      const rs = this.resolveIn(def, s.step_id, settings.defaults, s.run_id);
       const act = [...this.active.values()];
       if (act.filter((a) => a.harness === rs.harness).length >= settings.perHarness) continue;
       if (act.filter((a) => a.workflowId === s.workflow_id && a.stepId === s.step_id).length >= rs.concurrency) continue;
@@ -626,7 +639,7 @@ export class Engine {
 
   private preflight(s: StepRow, rs: ResolvedStep, adapter: Adapter | undefined): { code: string; message: string } | null {
     if (!adapter) return { code: "harness_unknown", message: `no adapter for harness '${rs.harness}'` };
-    if (!rs.workingDirectory) return { code: "no_working_directory", message: "no working directory set for this step, the workflow, or in settings" };
+    if (rs.workingDirectory === this.workspace(s.run_id)) mkdirSync(rs.workingDirectory, { recursive: true });
     if (!existsSync(rs.workingDirectory)) return { code: "working_directory_missing", message: `working directory ${rs.workingDirectory} does not exist` };
     if (rs.trust === "ask" && !adapter.supportsAsk) return { code: "trust_unsupported", message: `${adapter.label} cannot ask for approval` };
     const upstreamOutputs = new Map<string, Record<string, { file: string; digest: string | null }>>();
@@ -654,6 +667,8 @@ export class Engine {
     const content = existsSync(taskFile) ? readFileSync(taskFile, "utf8") : "";
     const lines = [
       `You are running step "${rs.name}" of the Oridag workflow "${def.metadata.name}" (run ${runId}).`,
+      ...(rs.workingDirectory === this.workspace(runId)
+        ? [`No project folder is set for this step, so you are working in a folder created for this run (${rs.workingDirectory}). Other steps of this run share it.`] : []),
       `The shared task folder for this run is: ${taskDir}`,
       `- TASK.md holds the run's shared context: what earlier steps did and decided. Read it first.`,
       `- When you finish, append a section to TASK.md titled "### ${rs.name}" with what you did, key decisions, and any files you produced. Do not rewrite other sections.`,
@@ -703,7 +718,8 @@ export class Engine {
     let result;
     try {
       const prompt = this.buildPrompt(s.run_id, def, rs, inputs, taskDir);
-      record({ kind: "status", text: `Starting ${adapter.label} in ${rs.workingDirectory}` });
+      record({ kind: "status", text: rs.workingDirectory === this.workspace(s.run_id)
+        ? `Starting ${adapter.label} in this run's workspace (${rs.workingDirectory})` : `Starting ${adapter.label} in ${rs.workingDirectory}` });
       result = await adapter.run({
         attemptId: a.attemptId, attemptNumber: n, nonce, prompt, cwd: rs.workingDirectory, taskDir, model: rs.model, trust: rs.trust, timeoutMs: rs.timeoutMs,
         logFile, signal: a.abort.signal,

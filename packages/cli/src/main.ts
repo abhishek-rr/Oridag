@@ -3,8 +3,8 @@ import { readFileSync, existsSync, openSync, mkdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseWorkflowYaml, formatDiagnostic, hasErrors, type Diagnostic } from "@oridag/schema";
-import { OridagClient, ClientError, pathsFor, startDaemon, AlreadyRunningError, installService, uninstallService, serviceFile } from "@oridag/daemon";
+import { parseWorkflowYaml, formatDiagnostic, hasErrors, setYamlValue, type Diagnostic } from "@oridag/schema";
+import { OridagClient, ClientError, pathsFor, startDaemon, AlreadyRunningError, installService, uninstallService, serviceFile, lingerEnabled } from "@oridag/daemon";
 import { startUiServer } from "./ui-server.js";
 import { c, fmtAgo, fmtDur, statusIcon, table } from "./format.js";
 
@@ -47,10 +47,13 @@ Daemon
   doctor                    Check harness CLIs (Claude Code, Codex, Kiro) and their sign-in
   service install|uninstall|print   Manage the login service (launchd / systemd)
   ui [--port N] [--no-open] Open the web UI on 127.0.0.1
+  settings                  Show settings
+  settings set <key> <value> | unset <key>   Change one (e.g. defaults.workingDirectory)
 
 Workflows
   validate <file>           Validate a workflow YAML file (no daemon needed)
-  apply -f <file>           Create or update a workflow from YAML
+  apply -f <file> [--dir PATH]   Create or update a workflow from YAML. --dir sets its
+                            project folder on this machine (the file is left as is)
   workflows                 List workflows
   export <workflow>         Print a workflow's YAML
   delete <workflow>         Delete a workflow
@@ -169,6 +172,37 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
         return d.some((x) => x.available && x.auth?.state !== "signed_out") ? 0 : EXIT.error;
       }
 
+      case "settings": {
+        const sub = rest[0];
+        const cur = await client.get<Record<string, any>>("/v1/settings");
+        if (!sub || sub === "get") {
+          const keys = flatten(cur);
+          const pick = rest[1];
+          if (pick) { if (!(pick in keys)) throw new Exit(EXIT.notFound, `no setting ${pick} (set: ${Object.keys(keys).join(", ")})`); print(String(keys[pick]), { [pick]: keys[pick] }); return 0; }
+          const shownKeys = [...new Set([...SETTING_KEYS, ...Object.keys(keys)])];
+          print(table(["KEY", "VALUE"], shownKeys.map((k) => [k, k in keys ? String(keys[k]) : c.dim("not set")])) +
+            (cur.defaults?.workingDirectory ? "" : `\n${c.dim("No default project folder: steps without one work in a fresh folder for each run.")}`), cur);
+          return 0;
+        }
+        const key = rest[1];
+        if ((sub !== "set" && sub !== "unset") || !key || (sub === "set" && rest[2] === undefined)) throw new Exit(EXIT.usage, `usage: oridag settings set <key> <value> | unset <key>\nkeys: ${SETTING_KEYS.join(", ")}, harnessPaths.<harness>`);
+        if (!SETTING_KEYS.includes(key) && !/^harnessPaths\.[a-z-]+$/.test(key)) throw new Exit(EXIT.usage, `unknown setting ${key}\nkeys: ${SETTING_KEYS.join(", ")}, harnessPaths.<harness>`);
+        const parts = key.split(".");
+        if (sub === "unset" && parts.length === 1) throw new Exit(EXIT.usage, `${key} can't be unset; set a value instead`);
+        let value: unknown = rest.slice(2).join(" ");
+        if (sub === "set" && ["maxConcurrent", "perHarness"].includes(key)) value = Number(value);
+        if (sub === "set" && (key === "defaults.workingDirectory" || key.startsWith("harnessPaths."))) value = resolve(String(value));
+        const next = structuredClone(cur);
+        let o = next;
+        for (const k of parts.slice(0, -1)) o = o[k] ??= {};
+        if (sub === "unset") delete o[parts[parts.length - 1]]; else o[parts[parts.length - 1]] = value;
+        const saved = await client.put<Record<string, any>>("/v1/settings", next);
+        const after = flatten(saved)[key];
+        print(sub === "unset" ? `Unset ${key}` : `${key} = ${after}`, saved);
+        if (key === "defaults.workingDirectory" && sub === "set" && !existsSync(String(after))) io.err(`${c.yellow("!")} ${after} does not exist on this machine`);
+        return 0;
+      }
+
       case "service": {
         const sub = rest[0];
         const daemonMain = fileURLToPath(new URL("../../daemon/dist/main.js", import.meta.url));
@@ -176,7 +210,9 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
         if (sub === "print") { io.out(installService(spec, { dryRun: true }).content); return 0; }
         if (sub === "install") {
           const r = installService(spec);
-          print(r.activated ? `Installed and started: ${r.file}` : `Wrote ${r.file}; activate it with ${process.platform === "darwin" ? "launchctl bootstrap" : "systemctl --user enable --now oridag.service"}`, r);
+          const linger = lingerEnabled();
+          print(r.activated ? `Installed and started: ${r.file}` : `Wrote ${r.file}; activate it with ${process.platform === "darwin" ? "launchctl bootstrap" : "systemctl --user enable --now oridag.service"}`, { ...r, linger });
+          if (linger === false && !json) io.err(`${c.yellow("!")} systemd stops your services when you log out, so Oridag would stop when this session ends.\n  To keep it running (on a server, for example): ${c.bold(`sudo loginctl enable-linger ${process.env.USER ?? "$USER"}`)}`);
           return 0;
         }
         if (sub === "uninstall") { const r = uninstallService(); print(r.removed ? `Removed ${r.file}` : `Not installed (${serviceFile()})`, r); return 0; }
@@ -211,7 +247,13 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
         const f = typeof args.flags.file === "string" ? args.flags.file : rest[0];
         if (!f || typeof f !== "string") throw new Exit(EXIT.usage, "usage: oridag apply -f <file>");
         if (!existsSync(f)) throw new Exit(EXIT.notFound, `no such file: ${f}`);
-        const yaml = readFileSync(f, "utf8");
+        let yaml = readFileSync(f, "utf8");
+        if (args.flags.dir !== undefined) {
+          if (typeof args.flags.dir !== "string" || !args.flags.dir) throw new Exit(EXIT.usage, "usage: oridag apply -f <file> --dir <project folder>");
+          const dir = resolve(args.flags.dir);
+          if (!existsSync(dir)) throw new Exit(EXIT.notFound, `no such folder: ${dir}`);
+          try { yaml = setYamlValue(yaml, ["defaults", "workingDirectory"], dir); } catch { /* not YAML; the parse below reports it */ }
+        }
         const local = parseWorkflowYaml(yaml);
         if (hasErrors(local.diagnostics)) { printDiagnostics(io, f, local.diagnostics, json); return EXIT.invalid; }
         const def = local.workflow!;
@@ -371,6 +413,18 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
     io.err(c.red(`error: ${(e as Error).message}`));
     return EXIT.error;
   }
+}
+
+const SETTING_KEYS = ["defaults.workingDirectory", "defaults.harness", "defaults.timeout", "defaults.idleTimeout", "defaults.interventionTimeout", "maxConcurrent", "perHarness"];
+
+/** Settings as dotted keys, for display. */
+function flatten(o: Record<string, any>, prefix = ""): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (v && typeof v === "object" && !Array.isArray(v)) Object.assign(out, flatten(v, `${prefix}${k}.`));
+    else if (v !== undefined) out[prefix + k] = v;
+  }
+  return out;
 }
 
 function printDiagnostics(io: { out: (s: string) => void; err: (s: string) => void }, file: string, ds: Diagnostic[], json: boolean, warningsOnly = false) {

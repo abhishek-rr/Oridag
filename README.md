@@ -63,10 +63,10 @@ pnpm oridag doctor
 
 `oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found and whether each one is signed in.
 
-To try an example from the CLI, set `workingDirectory` in it to one of your projects, then:
+To try an example from the CLI, import it and point it at one of your projects:
 
 ```bash
-pnpm oridag apply -f examples/feature-pipeline.yaml
+pnpm oridag apply -f examples/feature-pipeline.yaml --dir ~/code/your-project
 ```
 
 ```bash
@@ -91,6 +91,8 @@ To keep the daemon running across logins, install the service (a launchd LaunchA
 pnpm oridag service install
 ```
 
+On Linux, systemd stops your services when you log out unless lingering is on for your user; `service install` says so when it's off. On a server you reach over SSH, turn it on once: `sudo loginctl enable-linger $USER`.
+
 ## The UI
 
 - **Runs.** Every run, with live status and a badge when a run is waiting for you.
@@ -110,7 +112,7 @@ pnpm oridag service install
 - **Inbox.** Every open approval and question across all runs.
 - **Settings.**
   - Harness detection, including whether each CLI is signed in. A harness that isn't gets a warning here and a mark on **Settings** in the sidebar.
-  - Default working directory, harness and timeouts.
+  - Default project folder (optional), harness and timeouts.
   - Concurrency limits.
   - CLI paths.
   - Upcoming schedules.
@@ -129,11 +131,34 @@ Or sign in from a terminal: `claude auth login`, `codex login`, `kiro-cli login`
 
 A daemon started from inside a Claude Code session (a terminal in the desktop app, or an agent's shell) ignores the variables that session sets for its children, such as `CLAUDE_CODE_ENTRYPOINT`, so harnesses behave as if started from a plain terminal. Your own settings, such as `ANTHROPIC_API_KEY` or `CLAUDE_CODE_USE_BEDROCK`, are kept.
 
+## Project folders
+
+A step works in a **project folder** when it has one: its own, the workflow's, or the default in Settings. That's the repository the agent reads, edits and runs commands in, and where it picks up project instructions such as `CLAUDE.md`.
+
+A project folder is optional. Without one, each run gets a fresh folder of its own (under Oridag's data folder, in `workspaces/<run-id>/`), shared by that run's steps. That suits workflows that don't work on a codebase: research, summaries, drafting. The run's Overview tab shows which folder a step used.
+
+## Running on a server
+
+Build a workflow in the desktop app, then move it to a server and run it with the CLI:
+
+1. In the editor, **⋯ → Export as YAML** (or `oridag export <workflow>`).
+2. Copy the file to the server, sign in to the harness there (see [Signing in to a harness](#signing-in-to-a-harness); `claude auth login` prints a URL to open on any machine, then takes the code), and start the daemon (`oridag start`, or `oridag service install` plus `loginctl enable-linger`, above).
+3. Import it, pointing it at the project on the server if it uses one:
+
+   ```bash
+   oridag apply -f nightly-tests.yaml --dir /srv/app
+   ```
+
+   `--dir` sets the workflow's project folder on this machine; the file itself isn't changed. Without it, a laptop path in the file gets a warning ("does not exist on this machine"), and a workflow with no folder runs in a fresh folder per run. Applying the file again updates the same workflow (matched by name).
+4. `oridag run "Nightly tests" --wait`, or `oridag enable "Nightly tests"` to turn its schedules on (imported schedules start off).
+
+`oridag settings` shows the server's settings; `oridag settings set defaults.workingDirectory /srv/app` sets a default project folder, and `oridag settings unset <key>` removes one.
+
 ## CLI
 
 ```
-oridag start | stop | status | doctor | daemon | ui | service install|uninstall|print
-oridag validate <file> | apply -f <file> | workflows | export <wf> | delete <wf> | enable|disable <wf> | schedules
+oridag start | stop | status | doctor | daemon | ui | service install|uninstall|print | settings [set <key> <value> | unset <key>]
+oridag validate <file> | apply -f <file> [--dir PATH] | workflows | export <wf> | delete <wf> | enable|disable <wf> | schedules
 oridag run <wf> [-i k=v]... [--request-id ID] [--wait] | runs | show <run> | cancel|pause|resume <run> | retry <run> <step>
 oridag task <run> | logs <run> [step] [-f] | inbox | approve <id> | deny <id> | answer <id> <text>
 ```
@@ -162,7 +187,7 @@ See `examples/` and [docs/design/03-workflow-schema-artifacts-triggers.md](docs/
 apiVersion: oridag.dev/v1alpha1
 kind: Workflow
 metadata: { name: Example }
-defaults: { harness: claude-code, workingDirectory: /abs/path/to/project, timeout: 30m }
+defaults: { harness: claude-code, workingDirectory: /abs/path/to/project, timeout: 30m }   # workingDirectory is optional
 triggers:
   - { id: manual, type: manual, inputs: { ticket: { required: true } } }
 steps:

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 export const LAUNCHD_LABEL = "dev.oridag.daemon";
@@ -56,6 +56,19 @@ export function serviceFile(platform = process.platform): string {
   return platform === "darwin"
     ? join(homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`)
     : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "systemd", "user", SYSTEMD_UNIT);
+}
+
+/**
+ * Linux only: whether systemd keeps this user's services running while they're logged out ("lingering").
+ * Without it, a server stops Oridag when the SSH session ends. null when it can't be checked.
+ */
+export function lingerEnabled(): boolean | null {
+  if (process.platform !== "linux") return null;
+  try {
+    const user = userInfo().username;
+    const v = execFileSync("loginctl", ["show-user", user, "--property=Linger", "--value"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+    return v === "yes" ? true : v === "no" ? false : null;
+  } catch { return null; }
 }
 
 export function installService(spec: ServiceSpec, opts: { dryRun?: boolean } = {}): { file: string; content: string; activated: boolean } {

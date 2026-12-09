@@ -52,9 +52,9 @@ export function SettingsPage() {
 
       <div className="card" style={{ padding: "18px 18px 4px" }}>
         <div className="field">
-          <label>Default working directory</label>
-          <input className="input mono" placeholder="/Users/you/code/project" value={form.defaults?.workingDirectory ?? ""} onChange={(e) => set(["defaults", "workingDirectory"], e.target.value)} />
-          <span className="hint">Used by steps and workflows that don't set their own. Must be a project folder, not your home folder.</span>
+          <label>Default project folder</label>
+          <input className="input mono" placeholder="None: each run gets a fresh folder" value={form.defaults?.workingDirectory ?? ""} onChange={(e) => set(["defaults", "workingDirectory"], e.target.value)} />
+          <span className="hint">Optional. Used by workflows and steps that don't set their own folder; without one, each run gets a fresh folder of its own. Must be a project folder, not your home folder.</span>
         </div>
         <div className="grid-2">
           <div className="field"><label>Default harness</label>

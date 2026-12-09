@@ -7,6 +7,8 @@ export interface Paths {
   socket: string;
   tasksDir: string;
   logsDir: string;
+  /** Per-run folders that steps without a project folder work in. */
+  workspacesDir: string;
   lockFile: string;
   crashLedger: string;
 }
@@ -26,6 +28,7 @@ export function pathsFor(dataDir = defaultDataDir()): Paths {
     socket: process.env.ORIDAG_SOCKET || join(dataDir, "oridagd.sock"),
     tasksDir: join(dataDir, "tasks"),
     logsDir: join(dataDir, "logs"),
+    workspacesDir: join(dataDir, "workspaces"),
     lockFile: join(dataDir, "oridagd.lock"),
     crashLedger: join(dataDir, "crash-ledger.json"),
   };

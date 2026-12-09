@@ -79,7 +79,7 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   const events = new EventLog(db);
   const tasks = new TaskService(db, paths.tasksDir);
   const adapters = o.adapters ?? defaultAdapters();
-  const engine = new Engine({ db, events, tasks, logsDir: paths.logsDir, adapters, safeMode });
+  const engine = new Engine({ db, events, tasks, logsDir: paths.logsDir, workspacesDir: paths.workspacesDir, adapters, safeMode });
   const scheduler = new Scheduler(engine, Date.now, o.scheduleIntervalMs);
   setHarnessPaths(engine.settings().harnessPaths);
   events.on("event", (e) => { if (e.type === "settings.updated") setHarnessPaths(engine.settings().harnessPaths); });

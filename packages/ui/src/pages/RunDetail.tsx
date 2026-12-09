@@ -167,6 +167,7 @@ function StepInspector({ run, step, onChanged, onClose }: { run: RunView; step: 
             <dl className="kv">
               <dt>Status</dt><dd><StatusPill status={step.status} held={step.held} /></dd>
               <dt>Harness</dt><dd>{HARNESS_LABEL[step.harness] ?? step.harness}</dd>
+              {step.workingDirectory && <><dt>Folder</dt><dd className="mono" style={{ wordBreak: "break-all" }} title={step.workingDirectory}>{step.inWorkspace ? <>This run's workspace<br /><span className="muted">{step.workingDirectory}</span></> : step.workingDirectory}</dd></>}
               {step.dependsOn.length > 0 && <><dt>Depends on</dt><dd>{step.dependsOn.join(", ")}</dd></>}
               {step.startedAt && <><dt>Duration</dt><dd>{fmtDur((step.endedAt ?? Date.now()) - step.startedAt)}</dd></>}
               {step.nextRetryAt && step.status === "retry_wait" && <><dt>Next retry</dt><dd>in {fmtDur(step.nextRetryAt - Date.now())}</dd></>}

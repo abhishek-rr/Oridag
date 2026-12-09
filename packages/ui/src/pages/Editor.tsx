@@ -5,7 +5,7 @@ import { Icon } from "../icons";
 import { RunDialog } from "../components/RunDialog";
 import { Modal, toast, toastError } from "../components/ui";
 import { FlowCanvas, positions, START, type Selection } from "../editor/FlowCanvas";
-import { StepPanel, TriggerPanel, WorkflowPanel, canPickFolder, type Globals, type HarnessOption } from "../editor/Panels";
+import { StepPanel, TriggerPanel, WorkflowPanel, type Globals, type HarnessOption } from "../editor/Panels";
 import {
   ID_RE, blankWorkflow, cleanDef, diagTarget, nextStepId, removeStep, renameStep, schedules, slug, wouldCycle, type Def, type Diag, type Pos,
 } from "../editor/model";
@@ -111,19 +111,12 @@ export function EditorPage({ id }: { id: string }) {
     return () => clearTimeout(t);
   }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A missing project folder is one problem for the workflow, not one warning per step.
-  const hasFolder = !!(def?.defaults?.workingDirectory || globals.workingDirectory);
-  const stepsWithoutFolder = def ? Object.entries(def.steps).filter(([, s]) => !s.workingDirectory).length : 0;
   const problems: Diag[] = useMemo(() => {
     const friendly: Record<string, string> = {
       prompt: "Write a prompt for this step", steps: "Add at least one step", metadata_name: "Give the workflow a name",
     };
-    const out = diags.filter((d) => d.code !== "working_dir_missing" || d.path[0] !== "steps" || d.path.length > 2)
-      .map((d) => (friendly[d.code] && !/at most/.test(d.message) ? { ...d, message: friendly[d.code] } : d));
-    if (def && !hasFolder && stepsWithoutFolder > 0)
-      out.unshift({ severity: "error", code: "no_project_folder", message: "Choose a project folder for the agents to work in", path: ["defaults", "workingDirectory"] });
-    return out;
-  }, [diags, hasFolder, stepsWithoutFolder, def]);
+    return diags.map((d) => (friendly[d.code] && !/at most/.test(d.message) ? { ...d, message: friendly[d.code] } : d));
+  }, [diags]);
   const errors = problems.filter((d) => d.severity === "error");
   const upToDate = checked === current;
   const problemSteps = useMemo(() => new Set(problems.filter((d) => d.path[0] === "steps").map((d) => String(d.path[1]))), [problems]);
@@ -236,15 +229,6 @@ export function EditorPage({ id }: { id: string }) {
     if (!text) { toast("Fix the problems first, then export", true); return; }
     download(`${slug(def?.metadata.name ?? "workflow") || "workflow"}.yaml`, text);
   };
-  const chooseFolder = async () => {
-    if (canPickFolder()) {
-      const p = await window.oridagDesktop!.chooseFolder();
-      if (p) update((x) => ({ ...x, defaults: { ...x.defaults, workingDirectory: p } }));
-    } else {
-      setSelection({ kind: "workflow" });
-      setTimeout(() => document.getElementById("wf-folder")?.focus(), 50);
-    }
-  };
 
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
@@ -346,13 +330,6 @@ export function EditorPage({ id }: { id: string }) {
               <button className="btn ghost icon" onClick={redo} disabled={!hist.current.future.length} title={`Redo (${MOD}+Shift+Z)`}><Icon name="redo" size={15} /></button>
             </div>
           </div>
-          {!hasFolder && (
-            <div className="canvas-banner" data-testid="folder-banner">
-              <Icon name="folder" size={15} />
-              <span>Where should the agents work?</span>
-              <button className="btn sm primary" onClick={chooseFolder}>Choose project folder</button>
-            </div>
-          )}
           {selectedEdge && (
             <div className="canvas-hint edge-hint">
               Connection selected · <button className="link-btn" onClick={() => deleteEdge(selectedEdge)}>Remove</button> or press Delete

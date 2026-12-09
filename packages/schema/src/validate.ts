@@ -270,8 +270,7 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
     const effectiveTrust = s.trust ?? defaultsTrust;
     if (effectiveTrust === "ask" && effectiveHarness === "kiro")
       err("trust_unsupported", "trust 'ask' is not supported for Kiro (its headless CLI has no approval channel); use 'trusted'", [...p, "trust"]);
-    if (s.workingDirectory === undefined && !defaultsWd && !opts.hasGlobalWorkingDirectory)
-      warn("working_dir_missing", "no workingDirectory set for this step, its workflow defaults, or global settings", [...p]);
+    // No folder anywhere is fine: the step works in a fresh folder created for its run.
   }
 
   // Inputs bindings (after we know all steps)
