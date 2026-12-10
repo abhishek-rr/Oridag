@@ -10,7 +10,9 @@ export type Update = (fn: (d: Def) => Def, key?: string) => void;
 export interface Globals { harness: string; workingDirectory?: string; timeout: string; idleTimeout: string; interventionTimeout: string }
 export interface HarnessOption { harness: string; available: boolean }
 
-declare global { interface Window { oridagDesktop?: { chooseFolder: (current?: string) => Promise<string | null> } } }
+declare global {
+  interface Window { oridagDesktop?: { chooseFolder: (current?: string) => Promise<string | null>; platform?: string; onFullScreen?: (cb: (on: boolean) => void) => void } }
+}
 export const canPickFolder = () => typeof window !== "undefined" && !!window.oridagDesktop?.chooseFolder;
 
 // ───────── form building blocks ─────────

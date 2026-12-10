@@ -109,6 +109,8 @@ async function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("oridag://app/")) e.preventDefault(); });
   win.once("ready-to-show", () => win.show());
+  win.on("enter-full-screen", () => win.webContents.send("oridag:fullscreen", true));
+  win.on("leave-full-screen", () => win.webContents.send("oridag:fullscreen", false));
   // The editor blocks unloading while it has unsaved changes; Electron would cancel the close silently.
   win.webContents.on("will-prevent-unload", (event) => {
     const choice = dialog.showMessageBoxSync(win, {

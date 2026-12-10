@@ -307,10 +307,15 @@ kbd { font: 11.5px var(--mono); min-width: 74px; text-align: center; padding: 3p
 .run-row { grid-template-columns: 130px 1fr 150px 90px 110px; }
 .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--gray-soft), var(--sunken), var(--gray-soft)); background-size: 200% 100%; animation: sk 1.2s infinite; }
 @keyframes sk { to { background-position: -200% 0 } }
-@media (max-width: 1000px) { .side-pane { width: 360px; } .run-body { grid-template-columns: 1fr; grid-template-rows: 45% 55%; } .inspector { border-left: 0; border-top: 1px solid var(--line); } .app { grid-template-columns: 64px 1fr; } .nav span, .brand span, .sidebar-foot span { display: none; } }
+@media (max-width: 1000px) { .side-pane { width: 360px; } .run-body { grid-template-columns: 1fr; grid-template-rows: 45% 55%; } .inspector { border-left: 0; border-top: 1px solid var(--line); } .app { grid-template-columns: 64px 1fr; } .nav span, .brand > span:not(.brand-mark), .sidebar-foot span { display: none; } }
 .import-errors div { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .import-errors div:last-child { border-bottom: 0; }
 .import-errors .mono { margin-right: 8px; }
 
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent, var(--blue)); animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg) } }
+
+/* macOS desktop app: the window buttons (hiddenInset title bar) sit over the top of the sidebar. */
+html[data-desktop="darwin"] .sidebar { padding-top: 48px; }
+html[data-desktop="darwin"][data-fullscreen="1"] .sidebar { padding-top: 18px; }
+@media (max-width: 1000px) { html[data-desktop="darwin"]:not([data-fullscreen="1"]) .app { grid-template-columns: 84px 1fr; } }
