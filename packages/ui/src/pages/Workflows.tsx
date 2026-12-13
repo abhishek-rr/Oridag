@@ -3,6 +3,7 @@ import { post, useResource, type WorkflowView } from "../api";
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
 import { RunDialog } from "../components/RunDialog";
+import { MonoLogo } from "../components/Logo";
 import { Empty, HARNESS_LABEL, Modal, Skeleton, StatusPill, fmtAgo, toast, toastError } from "../components/ui";
 
 export function WorkflowsPage() {
@@ -32,7 +33,7 @@ export function WorkflowsPage() {
       </div>
       {error && !data && <div className="banner red">{error.message}</div>}
       {loading && !data ? <Skeleton rows={3} /> : !data?.length ? (
-        <div className="card"><Empty icon="workflows" title="Create your first workflow">
+        <div className="card"><Empty art={<MonoLogo size={48} />} title="Create your first workflow">
           A workflow is a graph of steps. Each step runs one prompt in Claude Code, Codex or Kiro, and they share a TASK.md.
           <div style={{ marginTop: 16 }}><button className="btn primary" onClick={() => navigate("workflows/new")}><Icon name="plus" /> New workflow</button></div>
         </Empty></div>

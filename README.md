@@ -1,4 +1,6 @@
-# Oridag
+<p align="center"><img src="docs/assets/brand/oridag-color.svg" alt="" width="96"></p>
+
+<h1 align="center">Oridag</h1>
 
 Oridag runs **workflows of coding-agent steps** on your own machine. A workflow is a graph (a DAG) of steps. Each step sends one prompt to a coding agent you already use: **Claude Code**, **Codex** or **Kiro**. It uses your existing sign-in. The steps of a run share a **Task**: one `TASK.md` file plus an `artifacts/` folder. Each step reads what earlier steps did and adds its own notes.
 

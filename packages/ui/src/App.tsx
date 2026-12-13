@@ -2,6 +2,7 @@ import { useResource, useConnected } from "./api";
 import { useRoute, Link } from "./router";
 import { Icon } from "./icons";
 import { Toasts } from "./components/ui";
+import { ColorLogo } from "./components/Logo";
 import { signedOut, useHarnesses } from "./components/SignIn";
 import { RunsPage } from "./pages/Runs";
 import { RunDetailPage } from "./pages/RunDetail";
@@ -31,7 +32,7 @@ export function App() {
   return (
     <div className="app">
       <nav className="sidebar">
-        <div className="brand"><span className="brand-mark"><Icon name="workflows" size={15} /></span><span>Oridag</span></div>
+        <div className="brand"><span className="brand-mark"><ColorLogo size={24} /></span><span>Oridag</span></div>
         {nav("runs", "runs", "Runs")}
         {nav("workflows", "workflows", "Workflows")}
         {nav("inbox", "inbox", "Inbox", inbox?.length)}

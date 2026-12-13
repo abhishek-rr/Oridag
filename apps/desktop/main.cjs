@@ -99,8 +99,12 @@ function serveFile(pathname) {
   } });
 }
 
+// Packaged builds carry the icon in the app bundle; this covers Linux windows and running from source.
+const ICON = [path.join(__dirname, "icon.png"), path.join(__dirname, "resources", "icon.png")].find((p) => fs.existsSync(p));
+
 async function createWindow() {
   const win = new BrowserWindow({
+    ...(ICON && process.platform !== "darwin" ? { icon: ICON } : {}),
     width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false, title: "Oridag",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     backgroundColor: "#fbfbfc",
@@ -132,6 +136,7 @@ ipcMain.handle("oridag:choose-folder", async (event, current) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === "darwin" && !app.isPackaged && ICON) app.dock?.setIcon(ICON); // running from source
   protocol.handle("oridag", (request) => {
     const url = new URL(request.url);
     if (url.host !== "app") return new Response("not found", { status: 404 });

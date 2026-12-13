@@ -3,6 +3,7 @@
 //   daemon/oridagd.mjs      the daemon, bundled into one file (no node_modules needed)
 //   daemon/*.mjs            helper scripts it runs with process.execPath (approval relay, test harness)
 //   ui/                     the built web UI
+//   icon.png                the window icon on Linux
 // Run `pnpm build` at the repository root first.
 import { build } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -35,6 +36,7 @@ for (const f of readdirSync(join(daemonDist, "adapters")).filter((f) => f.endsWi
 
 cpSync(uiDist, join(out, "ui"), { recursive: true });
 for (const f of ["main.cjs", "preload.cjs"]) cpSync(join(desktop, f), join(out, f));
+cpSync(join(desktop, "resources", "icon.png"), join(out, "icon.png")); // the window icon on Linux
 
 const rootPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 writeFileSync(join(out, "package.json"), JSON.stringify({

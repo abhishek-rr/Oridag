@@ -91,8 +91,8 @@ export function CopyCommand({ cmd }: { cmd: string }) {
   );
 }
 
-export function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {
-  return <div className="empty"><div className="icon-wrap"><Icon name={icon} size={20} /></div><h3>{title}</h3><div>{children}</div></div>;
+export function Empty({ icon, art, title, children }: { icon?: string; art?: ReactNode; title: string; children?: ReactNode }) {
+  return <div className="empty">{art ? <div className="logo-wrap">{art}</div> : <div className="icon-wrap"><Icon name={icon ?? "file"} size={20} /></div>}<h3>{title}</h3><div>{children}</div></div>;
 }
 
 export function Skeleton({ rows = 4 }: { rows?: number }) {

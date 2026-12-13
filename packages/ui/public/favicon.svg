@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 690 630" role="img" aria-labelledby="title desc">
+  <title id="title">Oridag — color logo</title>
+  <desc id="desc">A folded ribbon forming a rounded octagonal O and a forward-pointing play shape, in violet, magenta, coral and amber.</desc>
+  <defs>
+    <clipPath id="mark">
+      <path clip-rule="evenodd" d="M250 30H410C461 30 501 49 537 85L623 175C650 203 667 237 667 274V350C667 393 651 429 620 462L528 560C495 595 453 612 407 612H242C193 612 152 594 119 560L56 496C32 471 20 439 20 399V270C20 226 35 193 64 162L145 78C175 46 210 30 250 30Z M199 267V387C199 409 205 428 217 448H389C421 448 447 431 469 409V217C450 191 433 174 405 174H329C303 174 281 184 263 202Z"/>
+    </clipPath>
+    <linearGradient id="violet-under" x1="110" y1="340" x2="365" y2="620" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1a1259"/><stop offset=".25" stop-color="#291570"/><stop offset=".72" stop-color="#743ae1"/><stop offset="1" stop-color="#bb46ed"/>
+    </linearGradient>
+    <linearGradient id="violet-top" x1="38" y1="392" x2="308" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a34fff"/><stop offset=".3" stop-color="#733be5"/><stop offset=".7" stop-color="#4620a3"/><stop offset="1" stop-color="#271568"/>
+    </linearGradient>
+    <radialGradient id="inner-fold" cx="480" cy="318" r="110" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ad3997"/><stop offset=".54" stop-color="#652283"/><stop offset="1" stop-color="#30135f"/>
+    </radialGradient>
+    <linearGradient id="coral-top" x1="337" y1="30" x2="596" y2="291" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#d3488e"/><stop offset=".42" stop-color="#ff626b"/><stop offset=".76" stop-color="#ff8b42"/><stop offset=".92" stop-color="#f46c36"/><stop offset="1" stop-color="#ba392c"/>
+    </linearGradient>
+    <linearGradient id="coral-bottom" x1="265" y1="555" x2="655" y2="305" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#35146f"/><stop offset=".28" stop-color="#92328c"/><stop offset=".56" stop-color="#e74e64"/><stop offset=".79" stop-color="#ff7047"/><stop offset="1" stop-color="#ffae50"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#mark)">
+    <path fill="url(#violet-under)" d="M0 0H690V630H0Z"/>
+    <path fill="url(#inner-fold)" d="M405 145L616 320L443 469L405 433Z"/>
+    <path fill="url(#violet-top)" d="M250 30C285 30 311 48 339 78L442 185C421 176 403 174 379 174H329C300 174 281 182 263 202L61 398C40 418 33 440 40 467L-5 470V0H250Z"/>
+    <path fill="url(#coral-top)" d="M250 30H440L688 0V180L646 214C648 238 637 258 617 277L567 322L339 78C312 48 285 30 250 30Z"/>
+    <path fill="url(#coral-bottom)" d="M216 447H389C421 447 448 430 470 408L616 274C641 251 651 227 639 197L690 195V630H407C372 612 342 597 315 567L252 498C236 480 225 461 216 447Z"/>
+  </g>
+</svg>
