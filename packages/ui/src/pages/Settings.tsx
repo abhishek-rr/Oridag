@@ -18,11 +18,11 @@ export function SettingsPage() {
   const { data: schedules } = useResource<any[]>("/v1/schedules", (e) => e.type.startsWith("workflow."));
   const [form, setForm] = useState<any>(null);
   useEffect(() => { if (s && !form) setForm(structuredClone(s)); }, [s, form]);
-  if (!form) return <div className="page"><Skeleton /></div>;
+  if (!form) return <div className="page narrow"><Skeleton /></div>;
   const set = (path: string[], v: unknown) => setForm((f: any) => { const n = structuredClone(f); let o = n; for (const k of path.slice(0, -1)) o = o[k] ??= {}; if (v === "" || v === undefined) delete o[path[path.length - 1]]; else o[path[path.length - 1]] = v; return n; });
   const save = async () => { try { const r = await put("/v1/settings", form); setForm(r); toast("Settings saved"); void reload(); void redetect(); } catch (e) { toastError(e); } };
   return (
-    <div className="page" style={{ maxWidth: 760 }}>
+    <div className="page narrow">
       <div className="page-head"><h1>Settings</h1><div className="spacer" /><button className="btn primary" onClick={save} data-testid="save-settings">Save</button></div>
       {health?.safeMode && (
         <div className="banner amber"><Icon name="alert" /><div className="grow"><strong>Safe mode.</strong> Oridag restarted several times in a row, so it is not starting steps or schedules. Check the daemon log, then resume.</div>

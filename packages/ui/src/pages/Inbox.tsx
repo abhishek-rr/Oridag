@@ -6,7 +6,7 @@ import { Empty, Skeleton, fmtAgo, toast, toastError } from "../components/ui";
 export function InboxPage() {
   const { data, reload } = useResource<Intervention[]>("/v1/interventions?status=open", (e) => e.type.startsWith("intervention."));
   return (
-    <div className="page" style={{ maxWidth: 760 }}>
+    <div className="page narrow">
       <div className="page-head"><h1>Inbox</h1><span className="sub">Approvals and questions from running steps</span></div>
       {!data ? <Skeleton rows={2} /> : !data.length ? (
         <div className="card"><Empty icon="check" title="Nothing needs you">Steps run with approvals skipped. When a harness still asks for permission, the request lands here.</Empty></div>

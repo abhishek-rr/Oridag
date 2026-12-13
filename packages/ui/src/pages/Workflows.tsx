@@ -38,19 +38,20 @@ export function WorkflowsPage() {
           <div style={{ marginTop: 16 }}><button className="btn primary" onClick={() => navigate("workflows/new")}><Icon name="plus" /> New workflow</button></div>
         </Empty></div>
       ) : (
-        <div className="list">
+        <div className="list table wf-table">
           {data.map((w) => {
             const steps = Object.values<any>(w.definition?.steps ?? {});
             const harnesses = [...new Set(steps.map((s) => s.harness ?? w.definition?.defaults?.harness ?? "claude-code"))];
             const sched = (w.definition?.triggers ?? []).filter((t: any) => t.type === "schedule");
             return (
-              <div key={w.id} className="row wf-row">
+              <div key={w.id} className="row">
                 <Link to={`workflows/${w.id}`} className="" >
                   <div className="title">{w.name}</div>
                   <div className="meta">{steps.length} step{steps.length === 1 ? "" : "s"} · {harnesses.map((h) => HARNESS_LABEL[h] ?? h).join(", ")}{sched.length ? ` · ${sched.length} schedule${sched.length > 1 ? "s" : ""}${w.enabled ? "" : " (off)"}` : ""}</div>
                 </Link>
                 <span>{w.activeRuns > 0 ? <span className="pill blue"><span className="d" />{w.activeRuns} active</span> : null}</span>
-                <span className="meta">{w.lastRun ? <Link to={`runs/${w.lastRun.id}`} className="h-stack"><StatusPill status={w.lastRun.status} /> {fmtAgo(w.lastRun.createdAt)}</Link> : "Never run"}</span>
+                <span>{w.lastRun ? <Link to={`runs/${w.lastRun.id}`}><StatusPill status={w.lastRun.status} /></Link> : <span className="meta">Never run</span>}</span>
+                <span className="meta">{w.lastRun && fmtAgo(w.lastRun.createdAt)}</span>
                 <span className="h-stack">
                   <Link to={`workflows/${w.id}`} className="btn sm ghost"><Icon name="edit" size={14} /> Edit</Link>
                   <button className="btn sm" onClick={() => setRunning(w)} data-testid={`run-${w.id}`}><Icon name="play" size={13} /> Run</button>

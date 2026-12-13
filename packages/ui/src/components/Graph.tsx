@@ -6,6 +6,10 @@ import { HARNESS_LABEL, statusLabel } from "./ui";
 export interface GraphStep { id: string; name: string; dependsOn: string[]; harness?: string; status?: string; detail?: string; held?: boolean }
 type NodeData = { step: GraphStep; selected: boolean };
 
+/** A node's position is the middle of its left edge, so nodes of different heights in a row share a centre line
+ *  and the edges between them run straight. Every graph uses this, and saved layouts are in these terms. */
+export const NODE_ORIGIN: [number, number] = [0, 0.5];
+
 /** Layered layout: column = longest path from a root; rows centered per column. */
 export function autoLayout(steps: GraphStep[]): Record<string, { x: number; y: number }> {
   const byId = new Map(steps.map((s) => [s.id, s]));
@@ -64,7 +68,7 @@ function Inner({ steps, selected, onSelect, layout, onLayout, editable }: GraphP
       nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
       onNodeClick={(_, n) => onSelect?.(n.id)} onPaneClick={() => onSelect?.(null)}
       onNodeDragStop={() => onLayout?.(Object.fromEntries(rf.getNodes().map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])))}
-      fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.25 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
+      nodeOrigin={NODE_ORIGIN} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.25 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
       nodesConnectable={false} elementsSelectable={false}
     >
       <Background gap={20} size={1} color="var(--line)" />

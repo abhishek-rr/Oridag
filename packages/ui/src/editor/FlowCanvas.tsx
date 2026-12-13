@@ -4,7 +4,7 @@ import {
   type Node, type Edge, type NodeProps, type Connection,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { autoLayout } from "../components/Graph";
+import { autoLayout, NODE_ORIGIN } from "../components/Graph";
 import { HARNESS_LABEL } from "../components/ui";
 import { Icon } from "../icons";
 import { describeCron, manualTrigger, schedules, wouldCycle, type Def, type Pos } from "./model";
@@ -18,7 +18,7 @@ type AddData = { kind: "add" };
 
 function StepNode({ data }: NodeProps<Node<StepData>>) {
   return (
-    <div className={`node edit ${data.selected ? "selected" : ""} ${data.problem ? "has-problem" : ""}`} data-step={data.id}>
+    <div className={`node ${data.selected ? "selected" : ""} ${data.problem ? "has-problem" : ""}`} data-step={data.id}>
       <Handle type="target" position={Position.Left} />
       <div className="n-top">
         <span className="n-name" title={data.name}>{data.name}</span>
@@ -174,7 +174,7 @@ function Inner(p: CanvasProps) {
       onConnect={(c) => { if (valid(c)) p.onConnect(c.source!, c.target!); }}
       isValidConnection={valid}
       onNodeDragStop={() => p.onLayout(Object.fromEntries(rf.getNodes().filter((n) => n.type === "step").map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])))}
-      fitView fitViewOptions={{ padding: 0.25, maxZoom: 1.15 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
+      nodeOrigin={NODE_ORIGIN} fitView fitViewOptions={{ padding: 0.25, maxZoom: 1.15 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
       nodesConnectable elementsSelectable={false} deleteKeyCode={null} snapToGrid snapGrid={[10, 10]}
       connectionLineStyle={{ stroke: "var(--accent)", strokeWidth: 1.5 }}
     >

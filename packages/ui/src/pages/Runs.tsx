@@ -23,12 +23,12 @@ export function RunsPage() {
           {filter === "all" ? <>Start one from <Link to="workflows" className="md"><u>Workflows</u></Link>, or with <code>oridag run &lt;workflow&gt;</code>.</> : "No runs match this filter."}
         </Empty></div>
       ) : (
-        <div className="list">
-          <div className="row run-row list-head"><span>Status</span><span>Workflow</span><span>Started</span><span>Duration</span><span>Trigger</span></div>
+        <div className="list table run-table">
+          <div className="row list-head"><span>Status</span><span>Workflow</span><span>Started</span><span>Duration</span><span>Trigger</span></div>
           {data.map((r) => (
-            <Link key={r.id} to={`runs/${r.id}`} className="row run-row">
+            <Link key={r.id} to={`runs/${r.id}`} className="row">
               <span className="h-stack"><StatusPill status={r.status} />{r.openInterventions > 0 && <span className="badge" title="Waiting for you">{r.openInterventions}</span>}</span>
-              <span style={{ minWidth: 0 }}>
+              <span>
                 <div className="title">{r.workflowName}</div>
                 <div className="meta" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{r.error ?? summarize(r)}</div>
               </span>

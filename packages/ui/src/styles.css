@@ -38,6 +38,8 @@ html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 13.5px/1.5 var(--sans); -webkit-font-smoothing: antialiased; letter-spacing: -0.005em; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
+/* Icons line up with the middle of the text next to them, wherever they sit. */
+.icon-svg { flex: none; vertical-align: middle; }
 ::selection { background: var(--accent-soft); }
 code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 
@@ -56,7 +58,10 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
 .live-dot.off { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
 .main { overflow: auto; min-width: 0; display: flex; flex-direction: column; }
-.page { padding: 28px 36px 48px; max-width: 1120px; width: 100%; }
+/* A page is a column centred in the space beside the sidebar. Its width depends on what it holds:
+   tables get room for their columns (the default), forms and reading pages (.narrow) a comfortable line length. */
+.page { --page-max: 1120px; width: 100%; max-width: var(--page-max); margin-inline: auto; padding: 28px 36px 48px; }
+.page.narrow { --page-max: 760px; }
 .page-wide { padding: 0; height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
 .page-head h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.025em; margin: 0; }
@@ -90,6 +95,11 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .row { display: grid; align-items: center; gap: 16px; padding: 11px 16px; border-bottom: 1px solid var(--line); transition: background .1s; }
 .row:last-child { border-bottom: 0; }
+.row > * { min-width: 0; } /* a long name truncates instead of pushing the other columns out */
+/* A table: the column template is set once on the list, and every row (the header too) shares it through subgrid,
+   so each column is as wide as its widest cell in any row and the columns line up from row to row. */
+.list.table { display: grid; grid-template-columns: var(--cols); }
+.list.table > .row { grid-column: 1 / -1; grid-template-columns: subgrid; }
 a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; }
 .row .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .meta { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
@@ -140,7 +150,8 @@ a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; 
 /* transcript */
 .transcript { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .ev { display: grid; grid-template-columns: 18px 1fr; gap: 8px; padding: 5px 0; }
-.ev .ico { color: var(--text-3); padding-top: 2px; }
+/* The icon is centred on the first line of its text, however many lines the text wraps to. */
+.ev .ico { color: var(--text-3); display: flex; align-items: center; height: 1lh; }
 .ev.message .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ev.tool .txt { font-family: var(--mono); font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 .ev.status .txt { color: var(--text-3); font-size: 12px; }
@@ -160,12 +171,15 @@ a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; 
 .md a { color: var(--accent-text); text-decoration: underline; }
 
 /* graph nodes */
-.node { width: 210px; padding: 11px 13px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s, transform .15s; cursor: pointer; }
+.node { width: 230px; padding: 11px 13px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s, transform .15s; cursor: pointer; }
 .node:hover { border-color: var(--text-3); }
 .node.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
 .node .n-top { display: flex; align-items: center; gap: 8px; }
 .node .n-name { font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node .n-meta { display: flex; align-items: center; gap: 6px; margin-top: 7px; color: var(--text-3); font-size: 11.5px; }
+.node .n-meta { display: flex; align-items: center; gap: 6px; margin-top: 7px; color: var(--text-3); font-size: 11.5px; white-space: nowrap; min-width: 0; }
+/* One line: the harness name gives way first, the status and timing stay whole. */
+.node .n-meta > * { flex: none; }
+.node .n-meta > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .node .sdot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex-shrink: 0; }
 .node.s-succeeded .sdot { background: var(--green); }
 .node.s-failed .sdot, .node.s-failed_inputs .sdot { background: var(--red); }
@@ -213,7 +227,6 @@ a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; 
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font: inherit; }
 .link-btn:hover { text-decoration: underline; }
 
-.node.edit { width: 230px; }
 .node .n-desc { margin-top: 5px; color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node .n-desc.empty { color: var(--amber); }
 .node .n-flag { color: var(--red); display: inline-flex; }
@@ -305,8 +318,8 @@ kbd { font: 11.5px var(--mono); min-width: 74px; text-align: center; padding: 3p
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 .muted { color: var(--text-3); }
 .h-stack { display: flex; align-items: center; gap: 8px; }
-.wf-row { grid-template-columns: 1fr 120px 200px auto; }
-.run-row { grid-template-columns: 130px 1fr 150px 90px 110px; }
+.wf-table { --cols: minmax(0, 1fr) max-content max-content max-content max-content; }
+.run-table { --cols: minmax(130px, max-content) minmax(0, 1fr) minmax(150px, max-content) minmax(90px, max-content) minmax(110px, max-content); }
 .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--gray-soft), var(--sunken), var(--gray-soft)); background-size: 200% 100%; animation: sk 1.2s infinite; }
 @keyframes sk { to { background-position: -200% 0 } }
 @media (max-width: 1000px) { .side-pane { width: 360px; } .run-body { grid-template-columns: 1fr; grid-template-rows: 45% 55%; } .inspector { border-left: 0; border-top: 1px solid var(--line); } .app { grid-template-columns: 64px 1fr; } .nav span, .brand > span:not(.brand-mark), .sidebar-foot span { display: none; } }
