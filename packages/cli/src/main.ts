@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseWorkflowYaml, formatDiagnostic, hasErrors, setYamlValue, type Diagnostic } from "@oridag/schema";
-import { OridagClient, ClientError, pathsFor, startDaemon, AlreadyRunningError, installService, uninstallService, serviceFile, lingerEnabled } from "@oridag/daemon";
+import { OridagClient, ClientError, pathsFor, lastLegacyMove, legacyDataDir, startDaemon, AlreadyRunningError, installService, uninstallService, serviceFile, lingerEnabled } from "@oridag/daemon";
 import { startUiServer } from "./ui-server.js";
 import { c, fmtAgo, fmtDur, statusIcon, table } from "./format.js";
 
@@ -83,6 +83,9 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
   const json = !!args.flags.json;
   const dataDir = args.flags["data-dir"] as string | undefined;
   const paths = pathsFor(dataDir);
+  const moved = lastLegacyMove();
+  if (moved.status === "moved") io.err(`Moved Oridag's data from ${moved.from} to ${moved.to}`);
+  if (moved.status === "conflict") io.err(`${c.yellow("!")} Oridag data exists in both ${moved.from} and ${moved.to}. Using ${moved.to}; the other folder was left alone.`);
   const socket = (args.flags.socket as string | undefined) ?? paths.socket;
   const client = new OridagClient(socket);
   const print = (human: string, data?: unknown) => io.out(json && data !== undefined ? JSON.stringify(data, null, 2) : human);
@@ -169,6 +172,12 @@ export async function main(argv: string[], io: { out: (s: string) => void; err: 
           `\n    ${c.dim(`sign-in not checked: ${x.auth.detail ?? "unknown"}`)}`;
         const mark = (x: any) => !x.available ? c.red("✗") : x.auth?.state === "signed_out" ? c.yellow("!") : c.green("✓");
         print(d.map((x) => `${mark(x)} ${x.harness.padEnd(12)} ${x.available ? `${x.version ?? ""}  ${c.dim(x.path ?? "")}${signin(x)}` : `${x.problem}${x.hint ? `\n    ${c.dim(x.hint)}` : ""}`}`).join("\n"), d);
+        if (!json) io.out(c.dim(`data         ${paths.dataDir}`));
+        // A service installed before the data folder moved still names the old folder in its config.
+        try {
+          if (readFileSync(serviceFile(), "utf8").includes(legacyDataDir()))
+            io.err(`${c.yellow("!")} The background service still uses the old data folder. Run ${c.bold("oridag service install")} again.`);
+        } catch { /* no service installed */ }
         return d.some((x) => x.available && x.auth?.state !== "signed_out") ? 0 : EXIT.error;
       }
 

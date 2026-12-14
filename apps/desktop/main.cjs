@@ -9,13 +9,13 @@ const path = require("node:path");
 const os = require("node:os");
 const { Readable } = require("node:stream");
 
-const dataDir = process.env.ORIDAG_HOME || (process.platform === "darwin"
-  ? path.join(os.homedir(), "Library", "Application Support", "Oridag")
-  : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "oridag"));
-const socket = process.env.ORIDAG_SOCKET || path.join(dataDir, "oridagd.sock");
 // Packaged builds (see scripts/stage.mjs) carry daemon/ and ui/ next to this file. The daemon is unpacked
 // from the asar archive, because it is run as a separate process. Development runs use the workspace packages.
 const packaged = fs.existsSync(path.join(__dirname, "daemon", "oridagd.mjs"));
+// The daemon's own definition of the data folder ($ORIDAG_HOME or ~/.oridag), so the two can't drift apart.
+// It also moves data left at the old location, once.
+const { pathsFor } = require(packaged ? "./paths.cjs" : "@oridag/daemon/paths");
+const { dataDir, socket } = pathsFor();
 const unpacked = (p) => p.replace(/app\.asar(?=[\\/])/, "app.asar.unpacked");
 const uiDist = process.env.ORIDAG_UI_DIST || (packaged ? path.join(__dirname, "ui") : path.join(__dirname, "node_modules", "@oridag", "ui", "dist"));
 const daemonMain = packaged ? unpacked(path.join(__dirname, "daemon", "oridagd.mjs")) : path.join(__dirname, "node_modules", "@oridag", "daemon", "dist", "main.js");

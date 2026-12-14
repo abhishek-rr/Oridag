@@ -1,14 +1,15 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import type { Server } from "node:http";
-import { openDb, type Database } from "./db.js";
+import { join } from "node:path";
+import { openDb, rewriteDataDir, type Database } from "./db.js";
 import { EventLog } from "./events.js";
 import { TaskService } from "./task.js";
 import { Engine } from "./engine.js";
 import { Scheduler } from "./schedules.js";
 import { createApi } from "./api.js";
 import { LoginManager } from "./login.js";
-import { pathsFor, type Paths } from "./paths.js";
+import { isLegacyDataDir, lastLegacyMove, MOVED_FROM_FILE, pathsFor, type Paths } from "./paths.js";
 import { defaultAdapters, detectAll, setHarnessPaths } from "./adapters/index.js";
 import type { Adapter } from "./adapters/types.js";
 
@@ -54,8 +55,14 @@ function readLedger(p: string): Ledger {
 }
 
 export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> {
-  const paths = pathsFor(o.dataDir);
+  // A launchd/systemd service installed before the move still passes the old folder; use the new one.
+  const legacyArg = !!o.dataDir && isLegacyDataDir(o.dataDir);
+  const paths = pathsFor(legacyArg ? undefined : o.dataDir);
   if (o.socket) paths.socket = o.socket;
+  const moved = lastLegacyMove();
+  if (!o.quiet && moved.status === "moved") console.log(`[oridagd] moved data from ${moved.from} to ${moved.to}`);
+  if (!o.quiet && moved.status === "conflict") console.warn(`[oridagd] data exists in both ${moved.from} and ${moved.to}; using ${moved.to} and leaving the other alone`);
+  if (!o.quiet && legacyArg) console.warn(`[oridagd] started with the old data folder ${o.dataDir}; using ${paths.dataDir}. If you installed the service, run \`oridag service install\` again.`);
   mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
   try { chmodSync(paths.dataDir, 0o700); } catch { /* not ours */ }
   mkdirSync(paths.tasksDir, { recursive: true });
@@ -76,6 +83,12 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   writeFileSync(paths.crashLedger, JSON.stringify(ledger));
 
   const db = openDb(paths.dbFile);
+  const movedFrom = join(paths.dataDir, MOVED_FROM_FILE);
+  if (existsSync(movedFrom)) {
+    const from = readFileSync(movedFrom, "utf8").trim();
+    if (from) rewriteDataDir(db, from, paths.dataDir);
+    unlinkSync(movedFrom);
+  }
   const events = new EventLog(db);
   const tasks = new TaskService(db, paths.tasksDir);
   const adapters = o.adapters ?? defaultAdapters();

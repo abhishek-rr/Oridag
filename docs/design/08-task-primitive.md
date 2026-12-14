@@ -7,7 +7,7 @@
 Each workflow run gets one **Task**: a folder holding a markdown file, `TASK.md`, plus an `artifacts/` folder. It lives from admission to the run's end. Every step reads `TASK.md` and adds to it in plain markdown: what it found, what it did, decisions, and links to the artifacts it produced or changed. There is no schema.
 
 ```
-~/.local/share/oridag/tasks/<run-id>/        (macOS: ~/Library/Application Support/Oridag/tasks/<run-id>/)
+~/.oridag/tasks/<run-id>/                    (or $ORIDAG_HOME/tasks/<run-id>/)
 ├── TASK.md          # the shared context, free-form markdown
 └── artifacts/       # files steps want to hand on (design.md, report.json, ...)
 ```

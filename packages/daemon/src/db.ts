@@ -165,6 +165,17 @@ export function tx<T>(db: Database, fn: () => T): T {
   }
 }
 
+/**
+ * After the data dir moved from `from` to `to`, point stored paths at the new location: each attempt's
+ * log file, and any path recorded in the event log. Returns the number of rows changed.
+ */
+export function rewriteDataDir(db: Database, from: string, to: string): number {
+  const a = `${from}/`, b = `${to}/`;
+  return tx(db, () =>
+    Number(db.prepare("UPDATE attempts SET log_path = ? || substr(log_path, ?) WHERE substr(log_path, 1, ?) = ?").run(b, a.length + 1, a.length, a).changes) +
+    Number(db.prepare("UPDATE events SET data_json = replace(data_json, ?, ?) WHERE instr(data_json, ?) > 0").run(a, b, a).changes));
+}
+
 type Row = Record<string, unknown>;
 export const q = {
   get<T = Row>(db: Database, sql: string, ...params: unknown[]): T | undefined {

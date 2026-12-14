@@ -1,5 +1,6 @@
 // Stage a self-contained app folder for electron-builder: build/app/
 //   main.cjs, preload.cjs   Electron main process and preload
+//   paths.cjs               the daemon's data-folder code, for the main process
 //   daemon/oridagd.mjs      the daemon, bundled into one file (no node_modules needed)
 //   daemon/*.mjs            helper scripts it runs with process.execPath (approval relay, test harness)
 //   ui/                     the built web UI
@@ -30,6 +31,12 @@ await build({
   // Some dependencies may still call require(); give the ESM bundle one.
   banner: { js: "import { createRequire as __oridagCreateRequire } from 'node:module'; const require = __oridagCreateRequire(import.meta.url);" },
   legalComments: "linked", logLevel: "warning",
+});
+// The main process reads the data folder location from the daemon's own code.
+await build({
+  entryPoints: [join(daemonDist, "paths.js")],
+  outfile: join(out, "paths.cjs"),
+  bundle: true, platform: "node", format: "cjs", target: "node22", logLevel: "warning",
 });
 for (const f of readdirSync(join(daemonDist, "adapters")).filter((f) => f.endsWith(".mjs")))
   cpSync(join(daemonDist, "adapters", f), join(out, "daemon", f));

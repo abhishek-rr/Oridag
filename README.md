@@ -218,7 +218,7 @@ steps:
 
 Where your data lives:
 
-- **Data.** `~/Library/Application Support/Oridag` on macOS, `~/.local/share/oridag` on Linux. Override it with `ORIDAG_HOME`.
+- **Data.** `~/.oridag` on every OS. Override it with `ORIDAG_HOME`. Older versions used `~/Library/Application Support/Oridag` (macOS) or `~/.local/share/oridag` (Linux); the first start of a newer daemon, CLI or desktop app moves that folder to `~/.oridag` once the old daemon has stopped. If you installed the background service before the move, run `oridag service install` again.
 - **Tasks.** `<data>/tasks/<run-id>/TASK.md`.
 - **Transcripts and raw logs.** `<data>/logs/<run-id>/`.
 

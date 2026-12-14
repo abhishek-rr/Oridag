@@ -266,7 +266,7 @@ event(seq INTEGER PK AUTOINCREMENT, ts, entity, entity_id, type, data_json)  -- 
 setting(key PK, value_json)
 ```
 
-- **Logs**: `~/.local/share/oridag/logs/<run>/<attempt>.ndjson` (platform equivalents) holding raw adapter events after redaction, with the line count and digest in `attempt.log_ref`.
+- **Logs**: `~/.oridag/logs/<run>/<attempt>.ndjson` holding raw adapter events after redaction, with the line count and digest in `attempt.log_ref`.
 - **Blobs**: `blobs/sha256/ab/cd…`, referenced from `artifact.locator` when Oridag stores content. External locators (git commit, doc URL, path) are stored as references only.
 - **Event cursors**: SSE `Last-Event-ID = event.seq`. The log is retained for N days or M rows. If a cursor is older than the retention floor, the server answers `410 cursor_expired` and the client refetches snapshots [S: replay or snapshot refresh].
 - **Retention**: runs keep metadata forever by default; logs and blobs follow a configurable age/size policy. Deleting a run cascades to its attempts, interventions, artifacts and logs; blobs are GC'd by reference count.
@@ -359,7 +359,7 @@ sequenceDiagram
 
 ## 8. Client API and CLI [R]
 
-- Transport: HTTP/1.1 over UDS (`$XDG_RUNTIME_DIR/oridag/api.sock`, mode 0600, macOS `~/Library/Application Support/Oridag/run/`) or a Windows named pipe with a user-only DACL. Unix socket file permissions plus peer-credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`) authenticate the caller with no token.
+- Transport: HTTP/1.1 over UDS (`~/.oridag/oridagd.sock`, mode 0600) or a Windows named pipe with a user-only DACL. Unix socket file permissions plus peer-credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`) authenticate the caller with no token.
 - Future browser UI: opt-in loopback TCP with a random bearer token in a 0600 file, strict `Origin`/`Host` checks, no CORS wildcard → D-11.
 - Versioning: `/v1/...`; additive changes only within v1; an `X-Oridag-Api` capabilities header.
 - Endpoints (sketch): `GET /v1/health`, `/v1/harnesses`, `/v1/workflows[?cursor]`, `POST /v1/workflows:import`, `GET /v1/workflows/{id}:export`, `POST /v1/workflows/{id}:validate`, `PUT /v1/workflows/{id}/draft`, `POST /v1/workflows/{id}/revisions` (save, with `If-Match: <rev>`), `POST /v1/workflows/{id}/runs`, `GET /v1/runs?workflow=&status=&cursor=`, `GET /v1/runs/{id}` (snapshot + canvas), `POST /v1/runs/{id}:pause|resume|cancel`, `POST /v1/step-runs/{id}:retry|cancel`, `POST /v1/holds`, `DELETE /v1/holds/{id}`, `GET /v1/interventions?status=open`, `POST /v1/interventions/{id}:respond`, `GET /v1/events` (SSE, `Last-Event-ID`), `GET /v1/attempts/{id}/log` (range).
