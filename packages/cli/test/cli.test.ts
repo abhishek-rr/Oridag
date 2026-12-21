@@ -178,4 +178,21 @@ describe("ui server", () => {
     expect((await get(s.port, "/?token=wrong", { host })).status).toBe(403);
     await s.close();
   });
+
+  it("keeps proxying after the daemon restarts", async () => {
+    const dist = join(dir, "dist"); mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "index.html"), "<html>ok</html>");
+    const s = await startUiServer({ socket: d.paths.socket, distDir: dist });
+    try {
+      const host = `127.0.0.1:${s.port}`;
+      const login = await get(s.port, `/?token=${s.token}`, { host });
+      const cookie = String((login.headers["set-cookie"] as string[])[0]).split(";")[0];
+      for (let i = 0; i < 3; i++) expect((await get(s.port, "/v1/health", { host, cookie })).status).toBe(200);
+      const { dataDir } = d.paths;
+      await d.stop();
+      d = await startDaemon({ dataDir, quiet: true });
+      const h = await get(s.port, "/v1/health", { host, cookie });
+      expect(h.status).toBe(200);
+      expect(JSON.parse(h.body).pid).toBe(process.pid);
+    } finally { await s.close(); }
+  });
 });

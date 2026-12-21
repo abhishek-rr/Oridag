@@ -179,4 +179,15 @@ describe("client robustness", () => {
       expect(uncaught).toEqual([]);
     } finally { process.off("uncaughtException", h); }
   });
+
+  it("keeps working right after the daemon restarts on the same socket", async () => {
+    const before = e2.c;
+    for (let i = 0; i < 3; i++) await before.get("/v1/health");
+    await e2.restart();
+    expect(e2.d.paths.socket).toBe(before.socket);
+    // Both the client from before the restart and a new one must reach the new daemon on their first request.
+    expect((await before.get("/v1/health")).ok).toBe(true);
+    expect((await before.post("/v1/workflows", { yaml: wf(e2.project, "  a:\n    prompt: hi\n") })).workflow.id).toBeTruthy();
+    expect((await e2.c.get("/v1/workflows")).length).toBe(1);
+  });
 });

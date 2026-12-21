@@ -23,9 +23,21 @@ export class OridagClient {
   constructor(public socket: string) {}
 
   req<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    return this.send<T>(method, path, data, headers, 3);
+  }
+
+  /**
+   * Node's default agent keeps connections alive. If the daemon restarted since, a pooled connection is
+   * dead, and the request fails with ECONNRESET or EPIPE before the new daemon ever sees it. That case
+   * (a reused socket, no response yet) is retried, as Node's docs recommend. Each dead socket is dropped from
+   * the pool, so a retry reaches a live connection; the count only bounds a pathological loop.
+   */
+  private send<T>(method: string, path: string, data: string | undefined, headers: Record<string, string>, retries: number): Promise<T> {
     return new Promise((resolve, reject) => {
-      const data = body === undefined ? undefined : JSON.stringify(body);
+      let answered = false;
       const r = request({ socketPath: this.socket, path, method, headers: { ...headers, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
+        answered = true;
         const chunks: Buffer[] = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
@@ -38,7 +50,13 @@ export class OridagClient {
           } else resolve(parsed as T);
         });
       });
-      r.on("error", (e: NodeJS.ErrnoException) => reject(new ClientError(0, "unavailable", e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "oridagd is not running" : e.message)));
+      r.on("error", (e: NodeJS.ErrnoException) => {
+        if (retries > 0 && !answered && r.reusedSocket && (e.code === "ECONNRESET" || e.code === "EPIPE")) {
+          this.send<T>(method, path, data, headers, retries - 1).then(resolve, reject);
+          return;
+        }
+        reject(new ClientError(0, "unavailable", e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "oridagd is not running" : e.message));
+      });
       r.on("socket", guardSocket);
       if (data) r.write(data);
       r.end();
