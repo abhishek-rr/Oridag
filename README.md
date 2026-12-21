@@ -242,7 +242,7 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm test` runs the unit and integration tests (schema, daemon, adapters, schedules, edge cases, CLI) against a real daemon over its socket. `pnpm test:e2e` drives the built UI in headless Chromium.
+`pnpm test` runs the unit and integration tests (schema, daemon, adapters, schedules, edge cases, CLI) against a real daemon over its socket. `pnpm test:e2e` drives the built UI in headless Chromium. It needs `pnpm build` first, and once per machine `pnpm exec playwright install chromium` to download the browser.
 
 The adapter tests use stand-in CLIs (`packages/daemon/test/fixtures/`) that speak each harness's real protocol:
 
