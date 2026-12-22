@@ -9,6 +9,10 @@ directories:
   output: release
   buildResources: resources
 asar: true
+# Keep the authoring skill readable by agents outside Electron.
+extraResources:
+  - from: ../../.agents/skills/oridag-workflow
+    to: skills/oridag-workflow
 # The daemon runs as its own process (Electron in Node mode), so it lives outside the archive.
 asarUnpack:
   - daemon/**

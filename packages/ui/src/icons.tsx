@@ -1,4 +1,5 @@
 const paths: Record<string, string> = {
+  inspector: "M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM14 4v16",
   runs: "M4 6h16M4 12h10M4 18h7",
   workflows: "M6 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M18 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 6h8M7 7.5l4 9M17 7.5l-4 9",
   inbox: "M4 13l2.5-7h11L20 13M4 13v5h16v-5M4 13h4.5a3.5 3.5 0 0 0 7 0H20",

@@ -25,16 +25,16 @@ Labels: [S] settled, [V] verified, [I] inference, [R] recommendation, [O] open.
 | `defaults.retry` | `{max: int, backoff: {initial, factor, max}}` | `{max: 0}` | |
 | `defaults.concurrency` | int ≥ 1 | `1` [S] | per step |
 | `defaults.trust` | `trusted` \| `ask` | `trusted` (D-08) | `trusted` = harness no-approval mode; `ask` = Claude only in MVP (approval relay) |
-| `triggers[]` | list | `[]` (manual always available unless D-09) | entry nodes on canvas [S] |
+| `variables` | map of text, numbers or booleans | `{}` | Fixed per revision and available in step prompts and the Task title |
+| `triggers[]` | list | `[]` (manual always available unless D-09) | Configured in workflow settings |
 | `triggers[].id` | `tr_` | | stable |
 | `triggers[].type` | `manual` \| `schedule` | | `webhook` reserved for a post-MVP release (D-10) |
-| `triggers[].inputs` | input schema (JSON Schema subset) | | validated at admission |
 | `steps` | map keyed by stable step ID | required, ≥1 | |
 | `steps.<id>.name` | string | id | display only |
 | `steps.<id>.dependsOn` | list of step IDs or `{step, on: success}` | `[]` = root | only `success` in MVP [S default] |
-| `steps.<id>.prompt` | string or `{file: relpath}` | required | templating limited to `${inputs.*}`, `${artifacts.<step>.<name>.locator}`, `${run.id}` |
+| `steps.<id>.prompt` | string | required | Supports `${variables.*}` and `${run.id}` |
 | `steps.<id>.harness`, `workingDirectory`, `timeout`, `idleTimeout`, `retry`, `concurrency`, `trust` | | from defaults | |
-| `steps.<id>.inputs` | map name → `{from: "<step>.<output>" \| "trigger.<field>", required: bool}` | | |
+| `steps.<id>.inputs` | map name → `{from: "<step>.<output>", required: bool}` | | |
 | `steps.<id>.outputs` | map name → `{kind: file\|dir\|git_commit\|url\|text\|json, required: bool, schema?}` | `{}` | |
 | `steps.<id>.idempotent` | bool | `false` | recovery (02 §7.3) |
 | `steps.<id>.onInterventionTimeout` | `deny` \| `cancel` \| `fail` | `fail` | |
@@ -45,7 +45,7 @@ Labels: [S] settled, [V] verified, [I] inference, [R] recommendation, [O] open.
 - Unknown fields are **errors**, except under `x-` keys and `metadata.annotations`.
 - Cycle detection reports the cycle path (`a → b → c → a`).
 - Missing references are reported with YAML line/column (parser keeps a source map), e.g. `steps.review.dependsOn[0]: unknown step 'desing' (did you mean 'design'?) at 14:9`.
-- Inputs: every `from` must name an upstream (transitive) step's declared output, or a trigger input.
+- Inputs: every `from` must name an upstream (transitive) step's declared output.
 - Harness capability checks: `trust: ask` on a route without an approval channel is an error (Codex `exec`, Kiro headless [U]).
 - Security checks: absolute paths only, no secrets in literals (best-effort pattern scan → warning), and `workingDirectory` inside the allowed workspace roots if configured.
 - Invalid YAML (syntax) → error with location; import produces **no** revision and **no** partial writes.
@@ -63,13 +63,10 @@ defaults:
   workingDirectory: /Users/me/src/app
   timeout: 45m
   retry: { max: 1, backoff: { initial: 30s, factor: 2, max: 5m } }
+variables: { ticket: APP-42 }
 triggers:
   - id: tr_manual
     type: manual
-    inputs:
-      type: object
-      required: [ticket]
-      properties: { ticket: { type: string, maxLength: 200 } }
   - id: tr_nightly
     type: schedule
     cron: "0 2 * * 1-5"
@@ -80,7 +77,7 @@ steps:
   st_design:
     name: Design
     prompt: |
-      Write a design doc for ticket ${inputs.ticket}. Save it to docs/design.md
+      Write a design doc for ticket ${variables.ticket}. Save it to docs/design.md
       and write {"locator":"docs/design.md"} to $ORIDAG_OUTPUTS/design.json.
     outputs:
       design: { kind: file, required: true }
@@ -114,9 +111,10 @@ x-oridag-layout:
 import { workflow, step, manual, schedule } from "@oridag/sdk";
 export default workflow("Design → implement → review", {
   defaults: { harness: "claude-code", workingDirectory: "/Users/me/src/app" },
-  triggers: [manual({ inputs: { ticket: "string" } }), schedule("0 2 * * 1-5", { timezone: "Europe/Berlin" })],
+  variables: { ticket: "APP-42" },
+  triggers: [manual(), schedule("0 2 * * 1-5", { timezone: "Europe/Berlin" })],
   steps: (s) => {
-    const design = s.step("st_design", { prompt: ({ inputs }) => `Write a design doc for ${inputs.ticket}…`,
+    const design = s.step("st_design", { prompt: ({ variables }) => `Write a design doc for ${variables.ticket}…`,
       outputs: { design: "file" } });
     const impl = s.step("st_impl", { harness: "codex", inputs: { design: design.out.design }, outputs: { commit: "git_commit" },
       prompt: ({ artifacts }) => `Implement ${artifacts.design.locator}` });
@@ -146,15 +144,13 @@ Canvas flow: dragging a connection from Design's `design` output port to Impleme
 {"run":"run_…","step":"st_impl","attempt":"att_…","inputs":{
   "design":{"artifact":"art_…","producer":{"step":"st_design","attempt":"att_…"},
             "kind":"file","locator":"/…/blobs/sha256/9f/…/design.md","origPath":"docs/design.md",
-            "digest":"sha256:9f…","mutable":false,"createdAt":"2026-12-07T10:00:00Z"}},
- "trigger":{"ticket":"APP-42"}}
+            "digest":"sha256:9f…","mutable":false,"createdAt":"2026-12-07T10:00:00Z"}}}
 ```
 
 - **Multiple parents**: inputs are explicitly named per binding, so there is no implicit merge. Two parents that produce the same output name are disambiguated by `from`.
 - **Inaccessible or changed references**: at bind time (before dispatch) the daemon re-checks `file` digests and `git_commit` existence. On mismatch the result is `failed_inputs` with the reason (`missing`, `digest_changed`, `expired`). `url` artifacts are not checked (mutable, external) and are labelled "unverified external reference".
-- **Trigger data** is an explicit input `trigger.<field>`, validated against the trigger's input schema; maximum 256 KiB [R]. Stored as a blob with a digest. Trigger inputs come from the user (manual form/CLI) in MVP.
 - **Scope**: content artifacts live in Oridag's data dir. Locators outside it are references only, and Oridag never deletes user files. Retention applies only to Oridag-owned blobs.
-- **Untrusted** [S]: artifact contents and trigger inputs are data. Oridag never executes them, and the threat model (04) treats them as prompt-injection vectors.
+- **Untrusted** [S]: artifact contents are data. Oridag never executes them, and the threat model (04) treats them as prompt-injection vectors.
 
 ## 3. Triggers [R]
 
@@ -162,7 +158,6 @@ MVP has **manual and schedule triggers only** (owner decision 2026-12-08). Webho
 
 | | Manual | Schedule |
 |---|---|---|
-| Admission input | UI form generated from the input schema; CLI `--input k=v` / `--input-file` | none (or static inputs) |
 | Dedupe key | client-generated request ID (protects double-clicks and CLI retries) | `trigger_id + scheduled_fire_time` |
 | Disabled workflow | allowed by default, with a warning (D-09) | not admitted, receipt `disabled` |
 | Busy (step capacity full) | admitted; queues | per `overlap`: `allow` (queue), `skip_if_running`, `queue` (at most 1 pending) |

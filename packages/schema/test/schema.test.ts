@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseWorkflowYaml, stringifyWorkflow, semanticallyEqual, validateWorkflow, parseDuration, resolveStep,
-  validateInputs, renderTemplate, validateCron, findCycle, ulid, contentHash, type WorkflowDef,
+  renderTemplate, validateCron, findCycle, ulid, contentHash, type WorkflowDef,
 } from "../src/index.js";
 
 const GOOD = `apiVersion: oridag.dev/v1alpha1
@@ -12,18 +12,17 @@ defaults:
   harness: claude-code
   workingDirectory: /tmp/project
   retry: { max: 1, backoff: { initial: 5s } }
+variables: { ticket: ENG-123 }
 triggers:
   - id: manual
     type: manual
-    inputs:
-      ticket: { type: string, required: true, maxLength: 20 }
   - id: nightly
     type: schedule
     cron: "0 2 * * 1-5"
     timezone: Europe/Berlin
 steps:
   design:
-    prompt: Write a design for \${inputs.ticket}
+    prompt: Write a design for \${variables.ticket}
     outputs:
       doc: { file: artifacts/design.md, required: true }
   implement:
@@ -46,6 +45,21 @@ describe("YAML parsing and validation", () => {
     expect(Object.keys(r.workflow!.steps)).toEqual(["design", "implement", "review"]);
   });
 
+  it("round-trips workflow variables and includes them in the revision identity", () => {
+    const workflow = parseWorkflowYaml(GOOD.replace("ticket: ENG-123", "ticket: ENG-123, retry: 0, review: false")).workflow!;
+    expect(workflow.variables).toEqual({ ticket: "ENG-123", retry: 0, review: false });
+    expect(parseWorkflowYaml(stringifyWorkflow(workflow)).workflow?.variables).toEqual(workflow.variables);
+    expect(contentHash(workflow)).not.toBe(contentHash({ ...workflow, variables: { ...workflow.variables, ticket: "ENG-124" } }));
+    expect(contentHash({ ...workflow, variables: {} })).toBe(contentHash({ ...workflow, variables: undefined }));
+  });
+
+  it("rejects malformed workflow variables at their source", () => {
+    const workflow = parseWorkflowYaml(GOOD).workflow!;
+    expect(validateWorkflow({ ...workflow, variables: [] })).toContainEqual(expect.objectContaining({ code: "variables" }));
+    const diagnostics = validateWorkflow({ ...workflow, variables: { "bad.name": "x", issue: {}, list: [], invalid: Infinity } });
+    expect(diagnostics.map(d => d.path)).toEqual(["bad.name", "issue", "list", "invalid"].map(key => ["variables", key]));
+  });
+
   it("reports syntax errors with line and column", () => {
     const r = parseWorkflowYaml("apiVersion: oridag.dev/v1alpha1\nkind: [unclosed\n");
     expect(r.workflow).toBeUndefined();
@@ -57,7 +71,7 @@ describe("YAML parsing and validation", () => {
     const r = parseWorkflowYaml(GOOD.replace("    prompt: Review.", "    promt: Review."));
     const d = r.diagnostics.find((x) => x.code === "unknown_field");
     expect(d?.message).toContain("did you mean 'prompt'");
-    expect(d?.line).toBe(32);
+    expect(GOOD.split("\n")[d!.line! - 1].trim()).toBe("prompt: Review.");
     expect(r.diagnostics.some((x) => x.code === "prompt")).toBe(true);
   });
 
@@ -65,7 +79,7 @@ describe("YAML parsing and validation", () => {
     const r = parseWorkflowYaml(GOOD.replace("dependsOn: [design]", "dependsOn: [desing]"));
     const d = r.diagnostics.find((x) => x.code === "unknown_step");
     expect(d?.message).toContain("did you mean 'design'");
-    expect(d?.line).toBe(25);
+    expect(GOOD.split("\n")[d!.line! - 1].trim()).toBe("dependsOn: [design]");
   });
 
   it("detects cycles and shows the path", () => {
@@ -168,15 +182,16 @@ describe("helpers", () => {
     expect(r.trust).toBe("trusted");
   });
 
-  it("validates and coerces inputs", () => {
-    const t = { id: "m", type: "manual" as const, inputs: { a: { type: "number" as const, required: true }, b: { type: "boolean" as const, default: false }, c: { maxLength: 3 } } };
-    expect(validateInputs(t, { a: "4", c: "abc" })).toEqual({ values: { a: 4, b: false, c: "abc" }, errors: [] });
-    const r = validateInputs(t, { c: "abcd", zzz: 1 });
-    expect(r.errors.map((e) => e.name).sort()).toEqual(["a", "c", "zzz"]);
+  it("rejects retired run references in prompts and task titles", () => {
+    const result = parseWorkflowYaml(GOOD.replace("variables.ticket", "inputs.ticket") + "taskTitle: Plan ${ inputs.ticket }\n");
+    expect(result.workflow).toBeUndefined();
+    expect(result.diagnostics.map(d => d.path.join("."))).toEqual(["taskTitle", "steps.design.prompt"]);
   });
 
-  it("renders templates and leaves unknown refs", () => {
-    expect(renderTemplate("T ${inputs.t} ${run.id} ${inputs.missing}", { inputs: { t: "x" }, run: { id: "r1" } })).toBe("T x r1 ${inputs.missing}");
+  it("expands workflow variables and the run ID once, leaving unknown refs literal", () => {
+    const variables = { ticket: "${run.id}", retries: 0, enabled: false, text: "" };
+    const prompt = "${variables.ticket} ${run.id} ${variables.retries} ${variables.enabled} [${variables.text}] ${variables.unknown}";
+    expect(renderTemplate(prompt, { variables, run: { id: "r1" } })).toBe("${run.id} r1 0 false [] ${variables.unknown}");
   });
 
   it("validates cron", () => {

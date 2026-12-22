@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import { dirname, join, relative, normalize, sep } from "node:path";
 import type { ResolvedStep } from "@oridag/schema";
 import { diff3Merge } from "node-diff3";
-import { q, tx, type Database } from "./db.js";
+import { afterCommit, q, type Database } from "./db.js";
 import { ApiError, conflict, notFound, badRequest } from "./errors.js";
 
 export const PREAMBLE_INLINE_LIMIT = 16 * 1024;
@@ -11,8 +11,6 @@ const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 const RESERVED_ARTIFACT = /^artifacts\/\.(unfinished|conflicts)(\/|$)/;
 
 export const sha256 = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
-
-export interface TaskVersion { seq: number; author: string; note: string | null; sha: string; size: number; createdAt: number }
 
 function atomicWrite(file: string, data: string | Buffer, staging = dirname(file)) {
   mkdirSync(dirname(file), { recursive: true });
@@ -45,9 +43,9 @@ export function listFiles(dir: string): string[] {
 const hashDir = (dir: string) =>
   Object.fromEntries(listFiles(dir).map((f) => [f, sha256(readFileSync(join(dir, f)))]));
 
-export interface MergeOutcome { conflicts: number; changed: boolean; artifactsChanged: string[]; version?: number }
-
-export interface Publication extends MergeOutcome {
+export interface Publication {
+  changed: boolean;
+  conflicts: number;
   outputs: Record<string, { file: string; digest: string | null }>;
   warnings: string[];
   errorCode?: string;
@@ -102,19 +100,19 @@ function inspectArtifacts(root: string, work: string, original: Record<string, s
  * the copy is three-way merged back (base = what the attempt started with).
  */
 export class TaskService {
-  private readonly pendingEdits: string;
+  private readonly pendingFeedback: string;
   private readonly publishing: string;
 
   constructor(private db: Database, private tasksDir: string) {
-    this.pendingEdits = join(tasksDir, ".pending-edits");
+    this.pendingFeedback = join(tasksDir, ".pending-feedback");
     this.publishing = join(tasksDir, ".publishing");
-    mkdirSync(this.pendingEdits, { recursive: true });
+    mkdirSync(this.pendingFeedback, { recursive: true });
     mkdirSync(this.publishing, { recursive: true });
   }
 
   /** Small marker directories avoid scanning every historical Task on each restart. */
   recoverPublications() {
-    for (const runId of readdirSync(this.pendingEdits)) this.reconcile(runId);
+    for (const id of readdirSync(this.pendingFeedback)) this.recoverFeedback(id);
     for (const attemptId of readdirSync(this.publishing)) {
       const ended = q.get<{ run_id: string }>(this.db,
         "SELECT run_id FROM attempts WHERE id=? AND ended_at IS NOT NULL", attemptId);
@@ -126,95 +124,41 @@ export class TaskService {
   dir(runId: string) { return join(this.tasksDir, runId); }
   file(runId: string) { return join(this.dir(runId), "TASK.md"); }
 
-  seed(runId: string, title: string, workflowName: string, inputs: Record<string, unknown>) {
+  seed(runId: string, title?: string) {
     const d = this.dir(runId);
     mkdirSync(join(d, "artifacts"), { recursive: true });
-    const inputLines = Object.entries(inputs).map(([k, v]) => `- **${k}:** ${String(v).replace(/\n/g, " ")}`);
-    const body = [
-      `# ${title}`,
-      "",
-      `Workflow: ${workflowName} · Run: ${runId}`,
-      "",
-      "<!-- Shared context for this run. Each step appends a section titled \"### <step name>\"",
-      "     with what it did, decisions, and pointers to files in artifacts/. Keep earlier sections intact. -->",
-      "",
-      ...(inputLines.length ? ["## Inputs", "", ...inputLines, ""] : []),
-      "## Log",
-      "",
-    ].join("\n");
+    const body = title ? `# ${title}\n\n## Log\n` : "## Log\n";
     atomicWrite(this.file(runId), body);
-    this.recordVersion(runId, "oridag", "created");
   }
 
-  read(runId: string): { content: string; version: number } {
-    const f = this.file(runId);
-    if (!existsSync(f)) throw notFound("task");
-    return { content: readFileSync(f, "utf8"), version: this.latestVersion(runId) };
-  }
-
-  latestVersion(runId: string): number {
-    return q.get<{ s: number | null }>(this.db, "SELECT MAX(seq) s FROM task_versions WHERE run_id=?", runId)?.s ?? 0;
-  }
-
-  versions(runId: string): TaskVersion[] {
-    return q.all<{ seq: number; author: string; note: string | null; sha: string; size: number; created_at: number }>(
-      this.db, "SELECT * FROM task_versions WHERE run_id=? ORDER BY seq", runId,
-    ).map((r) => ({ seq: r.seq, author: r.author, note: r.note, sha: r.sha, size: r.size, createdAt: r.created_at }));
-  }
-
-  versionContent(runId: string, seq: number): string {
-    const v = q.get<{ sha: string }>(this.db, "SELECT sha FROM task_versions WHERE run_id=? AND seq=?", runId, seq);
-    if (!v) throw notFound("task version");
-    const p = join(this.dir(runId), ".versions", v.sha);
-    if (!existsSync(p)) throw notFound("task version blob");
-    return readFileSync(p, "utf8");
-  }
-
-  private recordVersion(runId: string, author: string, note: string): number {
-    const content = readFileSync(this.file(runId));
-    const sha = sha256(content);
-    const blob = join(this.dir(runId), ".versions", sha);
-    if (!existsSync(blob)) atomicWrite(blob, content);
-    return tx(this.db, () => {
-      const seq = this.latestVersion(runId) + 1;
-      q.run(this.db, "INSERT INTO task_versions(run_id, seq, author, note, sha, size, created_at) VALUES (?,?,?,?,?,?,?)",
-        runId, seq, author, note, sha, content.length, Date.now());
-      return seq;
-    });
-  }
-
-  /** User edit from the UI, with optimistic concurrency. */
-  write(runId: string, content: string, ifVersion: number | undefined, author = "you"): number {
-    if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw badRequest("TASK.md is limited to 2 MiB");
-    const cur = this.latestVersion(runId);
-    if (!existsSync(this.file(runId))) throw notFound("task");
-    if (ifVersion !== undefined && ifVersion !== cur) throw conflict(`task changed (now version ${cur})`, { version: cur });
-    const marker = join(this.pendingEdits, runId);
-    writeFileSync(marker, "");
-    let version: number;
-    try {
-      atomicWrite(this.file(runId), content);
-      version = this.recordVersion(runId, author, "edited");
-    } catch (error) {
-      this.reconcile(runId);
-      throw error;
-    }
-    rmSync(marker);
-    return version;
-  }
-
-  /** A user edit may have replaced TASK.md just before a crash rolled back its version row. */
-  reconcile(runId: string) {
-    const marker = join(this.pendingEdits, runId);
-    if (!existsSync(marker)) return;
+  read(runId: string) {
     const file = this.file(runId);
-    const recorded = this.versionContent(runId, this.latestVersion(runId));
-    const current = existsSync(file) ? readFileSync(file) : undefined;
-    if (!current?.equals(Buffer.from(recorded))) {
-      if (current) atomicWrite(join(this.dir(runId), ".versions", `uncommitted-${randomUUID()}`), current);
-      atomicWrite(file, recorded);
-    }
-    rmSync(marker);
+    if (!existsSync(file)) throw notFound("task");
+    return { content: readFileSync(file, "utf8") };
+  }
+
+  write(runId: string, content: string, expectedDigest?: string) {
+    if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw badRequest("TASK.md is limited to 2 MiB");
+    const current = this.read(runId).content;
+    if (expectedDigest !== undefined && sha256(current) !== expectedDigest) throw conflict("TASK.md changed while editing");
+    atomicWrite(this.file(runId), content);
+  }
+
+  /** Keep undo data only until the Inbox decision commits. */
+  writeFeedback(runId: string, interventionId: string, previous: string, content: string) {
+    const undo = join(this.pendingFeedback, interventionId);
+    atomicWrite(undo, previous, this.dir(runId));
+    atomicWrite(this.file(runId), content);
+    afterCommit(this.db, () => rmSync(undo));
+  }
+
+  recoverFeedback(interventionId: string) {
+    const undo = join(this.pendingFeedback, interventionId);
+    if (!existsSync(undo)) return;
+    const item = q.get<{ run_id: string; status: string }>(this.db,
+      "SELECT run_id, status FROM interventions WHERE id=?", interventionId);
+    if (item?.status === "open") renameSync(undo, this.file(item.run_id));
+    else rmSync(undo);
   }
 
   /** Create the private copy for an attempt. Returns the copy's directory. */
@@ -277,7 +221,7 @@ export class TaskService {
     const root = this.dir(runId);
     const work = this.attemptDir(runId, attemptId);
     const base = join(dirname(work), "base");
-    const result: Publication = { conflicts: 0, changed: false, artifactsChanged: [], outputs: {}, warnings: [] };
+    const result: Publication = { conflicts: 0, changed: false, outputs: {}, warnings: [] };
     if (!ok && !existsSync(join(base, "artifacts.json"))) return result; // interrupted during preparation
     const original = readFileSync(join(base, "TASK.md"), "utf8");
     const current = readFileSync(this.file(runId), "utf8");
@@ -315,7 +259,7 @@ export class TaskService {
     if (!finished) result.outputs = {};
     result.conflicts = merged.conflicts;
     const text = finished ? merged.text : unfinishedNotes(current, original, edited, label);
-    result.changed = text !== current;
+    const notesChanged = text !== current;
     const changes = new Map<string, Artifact>();
     for (const artifact of artifacts.values()) {
       if (!artifact.changed) continue;
@@ -323,33 +267,19 @@ export class TaskService {
       if (artifact.conflict) result.conflicts++;
       const destination = !finished ? join(".unfinished", attemptId, name)
         : artifact.conflict ? join(".conflicts", attemptId, name) : name;
-      result.artifactsChanged.push(destination);
       changes.set(join("artifacts", destination), artifact);
     }
-    if (!result.changed && !changes.size) return result;
+    result.changed = notesChanged || changes.size > 0;
+    if (!result.changed) return result;
     const files = [...changes.keys()];
-    if (result.changed) files.push("TASK.md");
+    if (notesChanged) files.push("TASK.md");
     this.saveUndo(runId, attemptId, files);
     for (const [file, artifact] of changes) {
       const data = readFileSync(artifact.source);
       if (sha256(data) !== artifact.digest) throw new Error(`artifact changed during publication: ${artifact.file}`);
       atomicWrite(taskPath(root, file), data, dirname(work));
     }
-    if (result.changed) atomicWrite(this.file(runId), text);
-    result.version = this.recordVersion(runId, label, finished ? "merged" : "merged (unfinished)");
-    return result;
-  }
-
-  /** Standalone merge for callers that do not need an atomic step-status update. */
-  mergeAttempt(runId: string, attemptId: string, label: string, ok: boolean): MergeOutcome {
-    let result: Publication;
-    try {
-      result = tx(this.db, () => this.publishAttempt(runId, attemptId, label, ok, {}));
-    } catch (error) {
-      this.rollbackPublication(runId, attemptId);
-      throw error;
-    }
-    this.discardAttempt(runId, attemptId);
+    if (notesChanged) atomicWrite(this.file(runId), text);
     return result;
   }
 
@@ -378,10 +308,10 @@ export class TaskService {
   }
 
   /** Digest of a declared output inside the canonical task folder (relative to the task dir). */
-  outputDigest(runId: string, file: string): string | null {
+  outputDigest(runId: string, file: string, attemptId?: string): string | null {
     try {
       if (RESERVED_ARTIFACT.test(normalize(file))) return null;
-      const path = taskPath(this.dir(runId), normalize(file));
+      const path = taskPath(attemptId ? this.attemptDir(runId, attemptId) : this.dir(runId), normalize(file));
       if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return null;
       return sha256(readFileSync(path));
     } catch (error) {

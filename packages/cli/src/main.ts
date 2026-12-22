@@ -36,17 +36,21 @@ Workflows
   schedules                 List schedule triggers and their next run
 
 Runs
-  run <workflow> [-i key=value]... [--request-id ID] [--wait]
+  run <workflow> [--request-id ID] [--wait]
   runs [--workflow W] [--status S] [--limit N]
   show <run>                Show a run and its steps
   cancel|pause|resume <run>
-  retry <run> <step>        Re-run a failed step (and what it blocked)
+  retry <run> <step>        Re-run a failed step and its skipped dependants
   task <run>                Print the run's TASK.md
   logs <run> [step] [-f]    Show a step's transcript (default: latest step)
 
 Interventions
-  inbox                     List open approvals and questions
-  approve <id> | deny <id> | answer <id> <text>
+  inbox                     List open approvals, questions and automatic waits
+  approve <id> | deny <id>  Allow or deny a live permission request
+  approve <id> | deny <id> --message "<feedback>"
+                            Approve work or request changes
+  answer <id> <text>        Answer a question
+  check <id>                Check a waiting step now (optional)
 
 Global options: --json, --socket PATH, --data-dir PATH
 Exit codes: 0 ok, 1 error, 2 usage, 3 invalid, 4 not found, 5 conflict, 6 daemon unavailable, 7 run did not succeed, 75 already running`;
@@ -103,7 +107,7 @@ export async function main(argv: string[], io: IO = { out: console.log, err: con
       case "task": return await runs.task(context);
       case "logs": return await runs.logs(context);
       case "inbox": case "interventions": return await runs.inbox(context);
-      case "approve": case "deny": case "answer": return await runs.respond(context);
+      case "approve": case "deny": case "answer": case "check": return await runs.respond(context);
       default:
         io.err(`unknown command '${cmd}'. Run 'oridag help'.`);
         return EXIT.usage;

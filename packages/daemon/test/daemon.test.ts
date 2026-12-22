@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { env, wf, runTo, waitFor, type Env } from "./helpers.js";
 import { startDaemon, AlreadyRunningError } from "../src/daemon.js";
+import { sha256 } from "../src/task.js";
 import { ClientError } from "../src/client.js";
 
 let e: Env;
@@ -85,22 +86,36 @@ describe("runs", () => {
     expect(task).not.toContain("unmerged");
     const steps = Object.fromEntries(done.steps.map((s: any) => [s.stepId, s]));
     expect(steps.d.startedAt).toBeGreaterThanOrEqual(Math.max(steps.b.endedAt, steps.c.endedAt));
-    expect((await e.c.get(`/v1/runs/${r.id}/task/versions`)).length).toBeGreaterThanOrEqual(5);
+    expect(existsSync(join(e.d.paths.tasksDir, r.id, ".versions"))).toBe(false);
   });
 
-  it("validates inputs and dedupes on requestId", async () => {
-    const w = await create(wf(e.project, "  a:\n    prompt: \"@say ${inputs.t}\"\n", "triggers:\n  - id: manual\n    type: manual\n    inputs:\n      t: { type: string, required: true }\n"));
-    await expect(start(w.id, {})).rejects.toMatchObject({ status: 422, code: "invalid_inputs" });
-    await expect(start(w.id, { inputs: { t: "x", extra: 1 } })).rejects.toMatchObject({ status: 422 });
-    const r1 = await e.c.post(`/v1/workflows/${w.id}/runs`, { inputs: { t: "hello" }, requestId: "abc" });
-    const r2 = await e.c.post(`/v1/workflows/${w.id}/runs`, { inputs: { t: "hello" }, requestId: "abc" });
+  it("keeps old runs readable and rejects obsolete templates in stored revisions", async () => {
+    const w = await create(wf(e.project, '  a:\n    prompt: "@say hello"\n'));
+    e.d.db.exec("ALTER TABLE runs ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '{}'");
+    const previous = await start(w.id);
+    await runTo(e.c, previous.id);
+    const legacy = { ...w.definition, steps: { a: { prompt: "@say ${inputs.ticket}" } } };
+    e.d.db.prepare("UPDATE revisions SET def_json=? WHERE id=?").run(JSON.stringify(legacy), w.revision.id);
+    await e.restart();
+
+    expect((await e.c.get(`/v1/runs/${previous.id}`)).status).toBe("succeeded");
+    await expect(start(w.id)).rejects.toThrow(/workflow variables/);
+    expect(e.d.engine.listRuns({ workflowId: w.id })).toHaveLength(1);
+  });
+
+  it("rejects obsolete run parameters and dedupes variable-based runs by request ID", async () => {
+    const w = await create(wf(e.project, '  a:\n    prompt: "@say ${variables.t}"\n', "variables: { t: hello }\ntaskTitle: Greeting ${variables.t}\n"));
+    await expect(start(w.id, { inputs: { t: "override" } })).rejects.toMatchObject({ status: 400 });
+    const r1 = await e.c.post(`/v1/workflows/${w.id}/runs`, { requestId: "abc" });
+    const r2 = await e.c.post(`/v1/workflows/${w.id}/runs`, { requestId: "abc" });
+    expect(r1.run).not.toHaveProperty("inputs");
     expect(r2.deduped).toBe(true);
     expect(r2.run.id).toBe(r1.run.id);
     const done = await runTo(e.c, r1.run.id);
     const att = done.steps[0].attempts[0];
     const evs = await e.c.get(`/v1/attempts/${att.id}/events`);
     expect(evs.some((x: any) => x.text === "hello")).toBe(true);
-    expect((await e.c.get(`/v1/runs/${r1.run.id}/task`)).content).toContain("**t:** hello");
+    expect((await e.c.get(`/v1/runs/${r1.run.id}/task`)).content).toBe("# Greeting hello\n\n## Log\n");
   });
 
   it("blocks downstream steps when a step fails, and retry resets them", async () => {
@@ -329,16 +344,22 @@ describe("interventions", () => {
 });
 
 describe("task editing", () => {
-  it("supports user edits with version checks and keeps history", async () => {
+  it("edits the current Task, rejects stale drafts and exposes no history", async () => {
     const w = await create(wf(e.project, "  a:\n    prompt: \"@say hi\"\n"));
     const r = await start(w.id);
     await runTo(e.c, r.id);
-    const t = await e.c.get(`/v1/runs/${r.id}/task`);
-    const v = (await e.c.put(`/v1/runs/${r.id}/task`, { content: t.content + "\nmy note\n", version: t.version })).version;
-    expect(v).toBe(t.version + 1);
-    await expect(e.c.put(`/v1/runs/${r.id}/task`, { content: "x", version: t.version })).rejects.toMatchObject({ status: 409 });
-    const first = await e.c.get(`/v1/runs/${r.id}/task/versions/1`);
-    expect(first.content).not.toContain("my note");
+    const url = `/v1/runs/${r.id}/task`;
+    expect(r).not.toHaveProperty("taskVersion");
+    const original = await e.c.get(url);
+    expect(original).toEqual({ content: "## Log\n" });
+    const headers = { "if-match": `"${sha256(original.content)}"` };
+    const content = original.content + "my note\n";
+    expect(await e.c.put(url, { content }, headers)).toEqual({ ok: true });
+    await expect(e.c.put(url, { content: "x" }, headers)).rejects.toMatchObject({ status: 409 });
+    expect(await e.c.get(url)).toEqual({ content });
+    for (const path of ["/versions", "/versions/1"])
+      await expect(e.c.get(url + path)).rejects.toMatchObject({ status: 404 });
+    expect(existsSync(join(e.d.paths.tasksDir, r.id, ".versions"))).toBe(false);
   });
 
   it("rejects artifact path traversal", async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { askOnce } from "./decision.mjs";
 // Stand-in for `kiro-cli chat --no-interactive --trust-all-tools "<prompt>"`.
 import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ if (args[0] === "whoami") {
   console.log("Logged in with Builder ID"); process.exit(0);
 }
 const prompt = args[args.length - 1];
+askOnce(prompt);
 if (!args.includes("--trust-all-tools") || !args.includes("--no-interactive")) { console.error("missing flags"); process.exit(2); }
 const dir = join(process.env.HOME, ".kiro", "sessions", "cli");
 mkdirSync(dir, { recursive: true });

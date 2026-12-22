@@ -4,8 +4,11 @@ import { renderTemplate, type WorkflowDef, type ResolvedStep } from "@oridag/sch
 import type { AttemptResult } from "./adapters/types.js";
 import { PREAMBLE_INLINE_LIMIT } from "./task.js";
 
-export function buildPrompt(workspace: string, runId: string, def: WorkflowDef, step: ResolvedStep, inputs: Record<string, unknown>, taskDir: string): string {
-  const body = renderTemplate(step.prompt, { inputs, run: { id: runId } });
+export function buildPrompt(
+  workspace: string, runId: string, def: WorkflowDef, step: ResolvedStep,
+  taskDir: string, continuation?: string,
+): string {
+  const body = renderTemplate(step.prompt, { variables: def.variables, run: { id: runId } });
   const taskFile = join(taskDir, "TASK.md");
   const content = existsSync(taskFile) ? readFileSync(taskFile, "utf8") : "";
   const lines = [
@@ -16,6 +19,13 @@ export function buildPrompt(workspace: string, runId: string, def: WorkflowDef, 
     `- TASK.md holds the run's shared context: what earlier steps did and decided. Read it first.`,
     `- When you finish, append a section to TASK.md titled "### ${step.name}" with what you did, key decisions, and any files you produced. Do not rewrite other sections.`,
     `- Put files meant for later steps in ${join(taskDir, "artifacts")}/.`,
+    "",
+    "Work autonomously. Make safe assumptions. Skip completed work and answered questions. Never sleep or poll.",
+    "Save progress in TASK.md. Write oridag-result.json beside it, then exit successfully (missing file implies success).",
+    '{"status":"succeeded"}',
+    '{"status":"failed","error":"Build failed"}',
+    '{"status":"blocked","kind":"approval","title":"Approve plan?"}',
+    "Block for requested sign-off (approval), essential clarification (question) or pending external conditions (waiting). Optional fields are url (HTTP/S) and artifact (artifacts/plan.md).",
   ];
   const outs = Object.entries(step.outputs);
   if (outs.length) {
@@ -33,6 +43,9 @@ export function buildPrompt(workspace: string, runId: string, def: WorkflowDef, 
   }
   if (content && Buffer.byteLength(content) <= PREAMBLE_INLINE_LIMIT) {
     lines.push("", "Current TASK.md:", "<task-md>", content.trimEnd(), "</task-md>");
+  }
+  if (continuation) {
+    lines.push("", "Resume from saved progress. Recheck pending conditions. If changes were requested, revise and seek approval again.", continuation);
   }
   lines.push("", "Your instructions for this step:", "", body);
   return lines.join("\n");
@@ -64,7 +77,7 @@ export function applyStopReason(result: AttemptResult, reason: StopReason | unde
 
 const NO_RETRY = new Set([
   "permission_denied", "harness_missing", "auth_required", "out_of_credit",
-  "publication_failed", "output_conflict", "intervention_timeout",
+  "publication_failed", "output_conflict", "intervention_timeout", "invalid_outcome", "checks_exhausted",
 ]);
 
 /** The first attempt after a manual retry starts a fresh budget. */

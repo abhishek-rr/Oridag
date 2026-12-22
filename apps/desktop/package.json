@@ -12,7 +12,7 @@
   "devDependencies": {
     "@oridag/daemon": "workspace:*",
     "@oridag/ui": "workspace:*",
-    "electron": "^39.0.0",
+    "electron": "^43.10.1",
     "electron-builder": "26.18.0",
     "esbuild": "^0.25.12"
   }

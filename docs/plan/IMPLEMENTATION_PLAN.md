@@ -120,9 +120,9 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
   - Scheduler: `dependsOn` resolution, ready queue ordered oldest first, claim-in-one-transaction, per-step and global capacity, per-harness ceiling, limit changes without preemption.
   - Holds (step and run scope), run pause and resume, retry with backoff, and retry with edited config (override revision recorded).
   - Blocked propagation from failed parents, and terminal-state computation for runs.
-  - Task service ([08](../design/08-task-primitive.md)): seed `TASK.md`, per-attempt copies (copy-on-write where available), three-way merge on every attempt end (`git merge-file` semantics), failed/interrupted callouts, conflict fallback, version history in the blob store, symlink dropping, 1 MiB soft cap.
+  - Task service ([08](../design/08-task-primitive.md)): seed `TASK.md`, per-attempt copies (copy-on-write where available), three-way merge on every attempt end (`git merge-file` semantics), failed/interrupted callouts, conflict fallback, symlink dropping, 1 MiB soft cap.
   - Optional declared outputs: required-file check, digests, bind-time recheck leading to `failed_inputs`.
-  - Prompt preamble builder (inline `TASK.md` under 16 KiB, convention text) and templating of `${inputs.*}`.
+  - Prompt preamble builder (inline `TASK.md` under 16 KiB, convention text) and templating of `${variables.*}`.
 - **Depends on:** S1. It can use the fake harness only.
 - **Tests**
   - Property tests: random DAGs and capacities, checking invariants (never more than the limit, no starvation, deterministic order, every run reaches a terminal state).
@@ -182,7 +182,7 @@ The critical path is S0 → S1 → S3 → S4 → S5 → S9. Desktop work (S6, S7
   - Connection badge and reconnect with SSE cursor.
   - Runs pane (grouped, newest 3), history page (filters, keyset pagination), pending-approval indicator.
   - Run canvas from the revision snapshot, with accessible status labels and queue explanations.
-  - Task tab (rendered `TASK.md`, artifacts, version timeline with diffs, restore, Add note).
+  - Task tab (rendered `TASK.md` and an editor that detects concurrent changes).
   - Step inspector (Overview, Session, Artifacts, "what this step saw / changed"), approval card with text states, Retry / Retry with edited config / Open in terminal.
   - Onboarding: service install with consent, harness detection cards, install command with consent, sign-in through the user's terminal, template workflow.
   - Settings: defaults, harnesses, retention, service status, diagnostics.

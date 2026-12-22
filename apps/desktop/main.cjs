@@ -10,13 +10,17 @@ const os = require("node:os");
 const { once } = require("node:events");
 const { Readable } = require("node:stream");
 
+// Playwright can drive the renderer without displaying a window or taking focus.
+const hiddenTest = process.env.ORIDAG_TEST_HIDDEN === "1";
+if (hiddenTest && process.platform === "darwin") app.setActivationPolicy("accessory");
+
 // Packaged builds (see scripts/stage.mjs) carry daemon/ and ui/ next to this file. The daemon is unpacked
 // from the asar archive, because it is run as a separate process. Development runs use the workspace packages.
 const packaged = fs.existsSync(path.join(__dirname, "daemon", "oridagd.mjs"));
 // The daemon's own definition of the data folder ($ORIDAG_HOME or ~/.oridag), so the two can't drift apart.
 // It also moves data left at the old location, once.
 const { pathsFor } = require(packaged ? "./paths.cjs" : "@oridag/daemon/paths");
-const { dataDir, socket } = pathsFor();
+const { dataDir, socket, tasksDir } = pathsFor();
 const unpacked = (p) => p.replace(/app\.asar(?=[\\/])/, "app.asar.unpacked");
 const uiDist = path.resolve(process.env.ORIDAG_UI_DIST || (packaged ? path.join(__dirname, "ui") : path.join(__dirname, "node_modules", "@oridag", "ui", "dist")));
 const daemonMain = packaged ? unpacked(path.join(__dirname, "daemon", "oridagd.mjs")) : path.join(__dirname, "node_modules", "@oridag", "daemon", "dist", "main.js");
@@ -124,17 +128,20 @@ async function createWindow() {
   const win = new BrowserWindow({
     ...(ICON && process.platform !== "darwin" ? { icon: ICON } : {}),
     width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false, title: "Oridag",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    backgroundColor: "#fbfbfc",
+    // Keep native traffic lights aligned with the sidebar brand. Electron exposes their inset to CSS.
+    ...(process.platform === "darwin" && {
+      titleBarStyle: "hiddenInset", titleBarOverlay: true, trafficLightPosition: { x: 14, y: 25 },
+    }),
+    backgroundColor: "#fbfbfc", focusable: !hiddenTest,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false, preload: path.join(__dirname, "preload.cjs") },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("oridag://app/")) e.preventDefault(); });
-  win.once("ready-to-show", () => win.show());
-  win.on("enter-full-screen", () => win.webContents.send("oridag:fullscreen", true));
-  win.on("leave-full-screen", () => win.webContents.send("oridag:fullscreen", false));
+  if (hiddenTest) win.webContents.setBackgroundThrottling(false);
+  else win.once("ready-to-show", () => win.show());
   // The editor blocks unloading while it has unsaved changes; Electron would cancel the close silently.
   win.webContents.on("will-prevent-unload", (event) => {
+    if (hiddenTest) return event.preventDefault();
     const choice = dialog.showMessageBoxSync(win, {
       type: "question", buttons: ["Leave", "Stay"], defaultId: 1, cancelId: 1,
       message: "Leave without saving?", detail: "Your changes to this workflow will be lost.",
@@ -145,6 +152,14 @@ async function createWindow() {
   return win;
 }
 
+ipcMain.handle("oridag:open-run-folder", async (event, runId) => {
+  if (!event.senderFrame?.url.startsWith("oridag://app/")) return false;
+  if (typeof runId !== "string" || !/^run_[0-9A-HJKMNP-TV-Z]{26}$/.test(runId)) return false;
+  const folder = path.join(tasksDir, runId);
+  if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return false;
+  return (await shell.openPath(folder)) === "";
+});
+
 ipcMain.handle("oridag:choose-folder", async (event, current) => {
   if (!event.senderFrame || !event.senderFrame.url.startsWith("oridag://app/")) return null;
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -154,7 +169,7 @@ ipcMain.handle("oridag:choose-folder", async (event, current) => {
 });
 
 app.whenReady().then(async () => {
-  if (process.platform === "darwin" && !app.isPackaged && ICON) app.dock?.setIcon(ICON); // running from source
+  if (!hiddenTest && process.platform === "darwin" && !app.isPackaged && ICON) app.dock?.setIcon(ICON); // running from source
   protocol.handle("oridag", (request) => {
     const url = new URL(request.url);
     if (url.host !== "app") return new Response("not found", { status: 404 });
@@ -165,6 +180,7 @@ app.whenReady().then(async () => {
     console.error("Could not start the daemon", error);
     return false;
   });
+  if (!ok && hiddenTest) return app.exit(1);
   if (!ok) dialog.showErrorBox("Oridag", `The Oridag daemon did not start. See ${path.join(dataDir, "logs", "daemon.log")}.`);
   await createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow(); });

@@ -25,7 +25,9 @@ const ask = (kind, title) => new Promise((resolve) => {
 });
 
 out({ type: "session", id: `fake-${process.pid}` });
-const lines = prompt.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("@"));
+// TASK.md and replies may quote directives from earlier attempts.
+const instructions = prompt.split("\nYour instructions for this step:\n\n").at(-1);
+const lines = instructions.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("@"));
 for (const line of lines) {
   const [cmd, ...rest] = line.slice(1).split(" ");
   const arg = rest.join(" ");
@@ -33,6 +35,11 @@ for (const line of lines) {
     case "say": out({ type: "message", text: arg }); break;
     case "sleep": await sleep(dur(arg)); break;
     case "append": appendFileSync(join(taskDir, "TASK.md"), arg.replace(/\\n/g, "\n") + "\n"); break;
+    case "outcome": {
+      const [when, ...json] = rest;
+      if (when === "*" || when === String(attempt)) writeFileSync(join(taskDir, "oridag-result.json"), json.join(" "));
+      break;
+    }
     case "write": case "cwrite": {
       const [p, ...c] = rest;
       const file = cmd === "write" ? join(taskDir, p) : join(process.cwd(), p);

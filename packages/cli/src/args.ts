@@ -22,7 +22,6 @@ export function parseArgs(argv: string[]) {
     ...(command === "ui" && { port: text, "no-open": flag }),
     ...(command === "apply" && { file: { ...text, short: "f" }, dir: text }),
     ...(command === "run" && {
-      input: { ...text, short: "i", multiple: true as const },
       wait: { ...flag, short: "w" },
       trigger: text,
       "request-id": text,
@@ -31,7 +30,7 @@ export function parseArgs(argv: string[]) {
     ...(command === "logs" && { follow: { ...flag, short: "f" } }),
     ...((command === "approve" || command === "deny") && { message: text }),
   };
-  // Node infers optional option definitions as string | boolean, even for arrays.
+  // Node infers optional option definitions as string | boolean.
   const { positionals, values } = parseNodeArgs({ args: argv, options: options as Required<typeof options>, allowPositionals: true });
   return { _: positionals, flags: values };
 }

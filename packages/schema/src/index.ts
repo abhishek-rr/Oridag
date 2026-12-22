@@ -5,4 +5,4 @@ export * from "./yaml.js";
 export * from "./canonical.js";
 export * from "./resolve.js";
 export * from "./ids.js";
-export type * from "./views.js";
+export * from "./views.js";

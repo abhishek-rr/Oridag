@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
 import { startDaemon, type DaemonHandle } from "@oridag/daemon";
+import type { Intervention } from "@oridag/schema";
 import { main, parseArgs, EXIT } from "../src/main.js";
 import { startUiServer } from "../src/ui-server.js";
 
@@ -20,11 +21,8 @@ metadata:
 defaults:
   harness: fake
   workingDirectory: ${project}
-triggers:
-  - id: manual
-    type: manual
-    inputs:
-      who: { required: true }
+variables:
+  who: Ada
 steps:
 ${steps}`;
 
@@ -44,15 +42,15 @@ describe("arg parsing", () => {
   });
 
   it("rejects typos, missing values and command-inappropriate flags", async () => {
-    for (const args of [["run", "W", "--wiat"], ["apply", "-f"], ["logs", "last", "--wait"], ["run", "W", "-i"]]) {
+    for (const args of [["run", "W", "--wiat"], ["apply", "-f"], ["logs", "last", "--wait"], ["run", "W", "-i", "who=Ada"], ["run", "W", "--input=who=Ada"]]) {
       expect((await run(...args)).code).toBe(EXIT.usage);
     }
   });
 
-  it("handles repeated inputs, = syntax and booleans", () => {
-    const a = parseArgs(["run", "x", "-i", "a=1", "--input=b=2", "--wait", "--json"]);
+  it("handles = syntax and booleans", () => {
+    const a = parseArgs(["run", "x", "--request-id=a=b", "--wait", "--json"]);
     expect(a._).toEqual(["run", "x"]);
-    expect(a.flags.input).toEqual(["a=1", "b=2"]);
+    expect(a.flags["request-id"]).toBe("a=b");
     expect(a.flags.wait).toBe(true);
   });
 });
@@ -69,18 +67,17 @@ describe("cli", () => {
 
   it("apply creates, then reports unchanged, then updates", async () => {
     const f = join(dir, "good.yaml");
-    writeFileSync(f, yaml("Greeter", "  hello:\n    prompt: \"@say hi ${inputs.who}\\n@append greeted ${inputs.who}\"\n"));
+    writeFileSync(f, yaml("Greeter", "  hello:\n    prompt: \"@say hi ${variables.who}\\n@append greeted ${variables.who}\"\n"));
     expect((await run("apply", "-f", f)).out).toContain("Created Greeter");
     expect((await run("apply", "-f", f)).out).toContain("Unchanged");
-    writeFileSync(f, yaml("Greeter", "  hello:\n    prompt: \"@say hello ${inputs.who}\\n@append greeted ${inputs.who}\"\n"));
+    writeFileSync(f, yaml("Greeter", "  hello:\n    prompt: \"@say hello ${variables.who}\\n@append greeted ${variables.who}\"\n"));
     expect((await run("apply", "-f", f)).out).toContain("revision 2");
     expect((await run("workflows")).out).toContain("Greeter");
     expect((await run("export", "greeter")).out).toContain("@say hello");
   });
 
-  it("run --wait succeeds with exit 0; missing input exits 3", async () => {
-    expect((await run("run", "Greeter")).code).toBe(EXIT.invalid);
-    const r = await run("run", "Greeter", "-i", "who=Ada", "--wait");
+  it("run --wait uses saved workflow variables", async () => {
+    const r = await run("run", "Greeter", "--wait");
     expect(r.code).toBe(0);
     expect(r.out).toContain("run succeeded");
     expect((await run("task", "last")).out).toContain("greeted Ada");
@@ -89,14 +86,14 @@ describe("cli", () => {
     expect((await run("show", "last")).out).toContain("hello");
   });
 
-  it("respects mixed input order and aliases and prints one JSON result per invocation", async () => {
-    const started = await run("--json", "run", "Greeter", "-i", "who=old", "--input=who=Ada=2", "-w");
+  it("prints one JSON result per invocation and supports aliases", async () => {
+    const started = await run("--json", "run", "Greeter", "-w");
     expect(started.code).toBe(0);
     const result = JSON.parse(started.out);
-    expect(result.inputs).toEqual({ who: "Ada=2" });
+    expect(result).not.toHaveProperty("inputs");
     expect(result.requestId).toBeTruthy();
     expect(result.status).toBe("succeeded");
-    const again = await run("run", "Greeter", "--request-id", result.requestId, "-i", "who=Ada=2", "--json");
+    const again = await run("run", "Greeter", "--request-id", result.requestId, "--json");
     expect(JSON.parse(again.out).run.id).toBe(result.id);
     expect(JSON.parse((await run("ls", "--json")).out)[0].name).toBe("Greeter");
     expect((await run("wf")).out).toContain("Greeter");
@@ -106,7 +103,7 @@ describe("cli", () => {
     const f = join(dir, "follow.yaml");
     writeFileSync(f, yaml("Follow", '  hello:\n    prompt: "@say one\\n@sleep 300ms\\n@say two"\n'));
     await run("apply", "-f", f);
-    const { run: { id } } = JSON.parse((await run("run", "Follow", "-i", "who=Ada", "--json")).out);
+    const { run: { id } } = JSON.parse((await run("run", "Follow", "--json")).out);
     for (let i = 0; i < 100 && !d.engine.getRun(id).steps[0].attempts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
     const followed = await run("logs", id, "-f", "--json");
     const completed = await run("logs", id, "--follow", "--json");
@@ -117,22 +114,69 @@ describe("cli", () => {
 
   it("run --wait on a failing workflow exits 7", async () => {
     const f = join(dir, "fail.yaml");
-    writeFileSync(f, yaml("Failer", "  a:\n    prompt: \"@fail\"\n"));
+    writeFileSync(f, yaml("Failer", '  a:\n    prompt: "@fail"\n  b:\n    dependsOn: [a]\n    prompt: report\n'));
     await run("apply", "-f", f);
-    const r = await run("run", "Failer", "-i", "who=x", "--wait");
+    const r = await run("run", "Failer", "--wait");
     expect(r.code).toBe(EXIT.runFailed);
+    expect(r.out).toContain("skipped");
+    expect((await run("show", "last")).out).toContain("skipped");
+    expect(JSON.parse((await run("show", "last", "--json")).out).steps[1].status).toBe("blocked");
   });
 
-  it("inbox / approve round trip", async () => {
-    const f = join(dir, "ask.yaml");
-    writeFileSync(f, yaml("Asker", "  a:\n    prompt: \"@ask Deploy?\"\n"));
-    await run("apply", "-f", f);
-    await run("run", "Asker", "-i", "who=x");
-    let id = "";
-    for (let i = 0; i < 100 && !id; i++) { const r = await run("inbox", "--json"); try { id = JSON.parse(r.out)[0]?.id ?? ""; } catch { /* empty */ } if (!id) await new Promise((x) => setTimeout(x, 50)); }
-    expect(id).toMatch(/^int_/);
+  async function openIntervention(name: string, prompt: string): Promise<Intervention> {
+    const f = join(dir, `${name}.yaml`);
+    writeFileSync(f, yaml(name, `  a:\n    prompt: ${JSON.stringify(prompt)}\n`));
+    expect((await run("apply", "-f", f)).code).toBe(EXIT.ok);
+    const { run: { id } } = JSON.parse((await run("run", name, "--json")).out);
+    return vi.waitFor(async () => {
+      const inbox: Intervention[] = JSON.parse((await run("inbox", "--json")).out);
+      const item = inbox.find(item => item.runId === id);
+      if (!item) throw new Error(`Missing intervention for ${id}`);
+      return item;
+    }, { timeout: 5000 });
+  }
+
+  it("preserves live permission decisions and labels the step blocked", async () => {
+    const { id, runId } = await openIntervention("Asker", "@ask Deploy?");
+    expect((await run("inbox")).out).toContain(`oridag deny ${id}`);
+    expect((await run("show", runId)).out).toContain("blocked");
     expect((await run("approve", id)).out).toContain("Approved");
     expect((await run("approve", id)).code).toBe(EXIT.conflict);
+  });
+
+  it("explains automatic waits and offers an optional immediate check", async () => {
+    const { id, runId } = await openIntervention("Monitor",
+      '@outcome 1 {"status":"blocked","kind":"waiting","title":"PR open","url":"https://example.com/123"}');
+    const inbox = (await run("inbox")).out;
+    expect(inbox).toContain("No action needed");
+    expect(inbox).toContain("Next check");
+    expect(inbox).toContain("https://example.com/123");
+    expect(inbox).toContain(`oridag check ${id}`);
+    expect(inbox).not.toMatch(/approve|deny|answer/);
+    expect((await run("status")).out).not.toContain("waiting for you");
+    expect((await run("show", runId)).out).toContain("blocked");
+    expect(JSON.parse((await run("show", runId, "--json")).out).steps[0].status).toBe("suspended");
+    expect((await run("check", id)).out).toContain("Check requested");
+    expect((await run("check", id)).code).toBe(EXIT.conflict);
+    await expect.poll(() => d.engine.getRun(runId).status, { timeout: 5000 }).toBe("succeeded");
+  });
+
+  it("distinguishes requesting changes from denying permission and shows the feedback", async () => {
+    const { id, runId } = await openIntervention("Review",
+      '@outcome 1 {"status":"blocked","kind":"approval","title":"Review plan"}');
+    expect((await run("inbox")).out).toContain(`oridag deny ${id} --message`);
+    expect((await run("deny", id)).code).toBe(EXIT.invalid);
+    expect((await run("deny", id, "--message", "Add examples")).out).toContain("Changes requested");
+    expect((await run("show", runId)).out).toContain("Changes requested: Add examples");
+  });
+
+  it("retains answers in run details and preserves the raw JSON response", async () => {
+    const { id, runId } = await openIntervention("Clarify",
+      '@outcome 1 {"status":"blocked","kind":"question","title":"Which region?"}');
+    expect((await run("inbox")).out).toContain(`oridag answer ${id}`);
+    const answer = await run("answer", id, "West", "coast", "--json");
+    expect(JSON.parse(answer.out).response).toMatchObject({ decision: "answer", text: "West coast" });
+    expect((await run("show", runId)).out).toContain("Answered: West coast");
   });
 
   it("not found and usage errors use the documented exit codes", async () => {
@@ -140,6 +184,7 @@ describe("cli", () => {
     expect((await run("export", "zzz")).code).toBe(EXIT.notFound);
     expect((await run("frobnicate")).code).toBe(EXIT.usage);
     expect((await run("retry", "x")).code).toBe(EXIT.usage);
+    expect((await run("check")).code).toBe(EXIT.usage);
   });
 
   it("reports an unavailable daemon with exit 6", async () => {

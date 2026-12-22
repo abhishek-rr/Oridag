@@ -46,6 +46,11 @@ describe("daemon ownership and transitions", () => {
     const task = await e.c.get(url + "/task");
     await e.c.post(url + "/pause");
     e.d.db.exec(`
+      CREATE TABLE task_versions (run_id TEXT, seq INTEGER, sha TEXT);
+      ALTER TABLE step_runs DROP COLUMN task_checkpoint;
+      DROP INDEX one_open_block;
+      DROP INDEX block_history;
+      ALTER TABLE interventions DROP COLUMN durable;
       DROP INDEX attempts_step;
       DROP INDEX interventions_run;
       ALTER TABLE schedule_state DROP COLUMN pending_at;
@@ -56,6 +61,7 @@ describe("daemon ownership and transitions", () => {
       await e.restart();
       expect(await e.c.get(url)).toMatchObject({ revisionId: run.revisionId, status: "paused" });
       expect(await e.c.get(url + "/task")).toEqual(task);
+      expect(e.d.db.prepare("SELECT name FROM sqlite_master WHERE name='task_versions'").get()).toBeUndefined();
       expect(e.d.db.prepare("SELECT defaults_json FROM runs").get()).toMatchObject({ defaults_json: null });
     }
   });
@@ -74,7 +80,9 @@ describe("daemon ownership and transitions", () => {
     await expect(e.c.post(url, { requestId: 123 })).rejects.toMatchObject({ status: 422 });
     expect(await e.c.get("/v1/runs")).toHaveLength(0);
     const { run } = await e.c.post(url);
-    await expect(e.c.put(`/v1/runs/${run.id}/task`, { content: "wrong", version: "1" })).rejects.toMatchObject({ status: 400 });
+    const task = `/v1/runs/${run.id}/task`;
+    await expect(e.c.put(task, { content: "wrong", version: 1 })).rejects.toMatchObject({ status: 400 });
+    await expect(e.c.put(task, { content: "wrong" }, { "if-match": "bad" })).rejects.toMatchObject({ status: 400 });
   });
 
   it("excludes a second daemon even on a different socket", async () => {

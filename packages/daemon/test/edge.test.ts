@@ -46,12 +46,13 @@ describe("edge cases", () => {
     expect(results.every((r) => r.status === "succeeded")).toBe(true);
   });
 
-  it("unicode inputs and step names survive end to end", async () => {
-    const w = await create(wf(e.project, "  a:\n    name: \"Résumé ✨ 步骤\"\n    prompt: \"@say ${inputs.t}\\n@append ${inputs.t}\"\n", "triggers:\n  - id: manual\n    type: manual\n    inputs:\n      t: {}\n"));
-    const r = await start(w.id, { inputs: { t: "héllo 世界 🚀 \"quoted\" $(rm -rf /)" } });
+  it("unicode variables and step names survive end to end", async () => {
+    const value = 'héllo 世界 🚀 "quoted" $(rm -rf /)';
+    const w = await create(wf(e.project, '  a:\n    name: "Résumé ✨ 步骤"\n    prompt: "@say ${variables.t}\\n@append ${variables.t}"\n', `variables: { t: ${JSON.stringify(value)} }\n`));
+    const r = await start(w.id);
     const done = await runTo(e.c, r.id);
     expect(done.steps[0].name).toBe("Résumé ✨ 步骤");
-    expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toContain("héllo 世界 🚀 \"quoted\" $(rm -rf /)");
+    expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toContain(value);
   });
 
   it("does not inline a huge TASK.md in the prompt", async () => {
@@ -60,7 +61,7 @@ describe("edge cases", () => {
     await e.c.post(`/v1/runs/${r.id}/steps/b/hold`);
     await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps[0].status === "succeeded");
     const t = await e.c.get(`/v1/runs/${r.id}/task`);
-    await e.c.put(`/v1/runs/${r.id}/task`, { content: t.content + "x".repeat(40_000), version: t.version });
+    await e.c.put(`/v1/runs/${r.id}/task`, { content: t.content + "x".repeat(40_000) });
     await e.c.post(`/v1/runs/${r.id}/steps/b/release`);
     const done = await runTo(e.c, r.id);
     expect(done.status).toBe("succeeded");

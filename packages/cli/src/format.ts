@@ -1,3 +1,4 @@
+import type { Intervention } from "@oridag/schema";
 import { stripVTControlCharacters as strip } from "node:util";
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -7,13 +8,12 @@ export const c = { bold: wrap(1, 22), dim: wrap(2, 22), red: wrap(31, 39), green
 export function statusIcon(s: string): string {
   switch (s) {
     case "succeeded": return c.green("✓");
-    case "failed": case "failed_inputs": return c.red("✗");
-    case "blocked": return c.dim("⊘");
+    case "failed": return c.red("✗");
+    case "skipped": return c.dim("⊘");
     case "canceled": case "canceling": return c.dim("■");
-    case "running": case "launching": return c.cyan("●");
-    case "awaiting_intervention": case "interrupted": return c.yellow("?");
+    case "running": return c.cyan("●");
+    case "blocked": case "interrupted": return c.yellow("?");
     case "paused": return c.yellow("‖");
-    case "retry_wait": return c.yellow("↻");
     default: return c.dim("○");
   }
 }
@@ -39,4 +39,46 @@ export function fmtAgo(ts: number): string {
   if (d < 3_600_000) return `${Math.floor(d / 60_000)}m ago`;
   if (d < 86_400_000) return `${Math.floor(d / 3_600_000)}h ago`;
   return new Date(ts).toLocaleDateString();
+}
+
+export function decisionLabel(decision: string, durable?: boolean): string {
+  switch (decision) {
+    case "allow": return "Approved";
+    case "deny": return durable ? "Changes requested" : "Denied";
+    case "answer": return "Answered";
+    case "check": return "Check requested";
+    default: return decision;
+  }
+}
+
+function interventionLabel({ kind, payload }: Intervention): string {
+  switch (kind) {
+    case "waiting": return "Waiting";
+    case "question": return payload.durable ? "Clarification" : "Question";
+    case "approval": return payload.durable ? "Approval" : "Permission";
+  }
+}
+
+export function formatIntervention(item: Intervention): string {
+  const { id, kind, payload, response } = item;
+  const lines = [
+    `${c.bold(interventionLabel(item))}: ${item.title}`,
+    c.dim(`${item.workflowName} › ${item.stepId} · ${item.runId} · ${fmtAgo(item.resolvedAt ?? item.createdAt)}`),
+  ];
+  if (payload.url) lines.push(payload.url);
+  if (payload.artifact) lines.push(`Artifact: ${payload.artifact}`);
+  if (item.status !== "open") {
+    const outcome = item.status === "resolved" && response ? decisionLabel(response.decision, payload.durable) : item.status;
+    lines.push(response?.text ? `${outcome}: ${response.text}` : outcome);
+  } else if (kind === "waiting") {
+    const next = item.nextCheckAt ? ` Next check at ${new Date(item.nextCheckAt).toLocaleString()}.` : "";
+    lines.push(`No action needed.${next}`, `Check now (optional): oridag check ${id}`);
+  } else if (kind === "question") {
+    lines.push(`oridag answer ${id} "<text>"`);
+  } else if (payload.durable) {
+    lines.push(`Approve: oridag approve ${id}`, `Request changes: oridag deny ${id} --message "<feedback>"`);
+  } else {
+    lines.push(`oridag approve ${id}   |   oridag deny ${id}`);
+  }
+  return lines.join("\n  ");
 }

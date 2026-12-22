@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { ClientError, type OridagClient } from "@oridag/daemon";
-import type { HealthView, Intervention, RunView, RunSummary } from "@oridag/schema";
+import { stepDisplayStatus, type HealthView, type Intervention, type RunView, type RunSummary, type StepView } from "@oridag/schema";
 import { setTimeout as delay } from "node:timers/promises";
-import { c, fmtAgo, fmtDur, statusIcon, table } from "./format.js";
+import { c, decisionLabel, fmtAgo, fmtDur, formatIntervention, statusIcon, table } from "./format.js";
 import { Exit, EXIT, type CommandContext } from "./args.js";
 import { resolveWorkflow } from "./workflows.js";
 import { showLogs } from "./logs.js";
@@ -21,14 +21,8 @@ async function resolveRun(client: OridagClient, ref: string) {
 }
 
 export async function start({ rest, flags, io, json, client, need, print }: CommandContext) {
-  need(1, "run <workflow> [-i key=value]");
+  need(1, "run <workflow>");
   const workflow = await resolveWorkflow(client, rest[0]);
-  const inputs: Record<string, string> = Object.create(null);
-  for (const input of flags.input ?? []) {
-    const separator = input.indexOf("=");
-    if (separator < 1) throw new Exit(EXIT.usage, `input must be key=value: ${input}`);
-    inputs[input.slice(0, separator)] = input.slice(separator + 1);
-  }
   const requestId = flags["request-id"] ?? randomUUID();
   if (!requestId.trim()) throw new Exit(EXIT.usage, "--request-id needs a nonempty value");
   const health = await client.get<HealthView>("/v1/health");
@@ -38,10 +32,9 @@ export async function start({ rest, flags, io, json, client, need, print }: Comm
   let result;
   try {
     result = await client.post<{ run: RunSummary; deduped: boolean }>(`/v1/workflows/${workflow.id}/runs`, {
-      inputs, requestId, expectedRevisionId: workflow.revision.id, triggerId: flags.trigger,
+      requestId, expectedRevisionId: workflow.revision.id, triggerId: flags.trigger,
     });
   } catch (error) {
-    if (error instanceof ClientError && error.code === "invalid_inputs") throw new Exit(EXIT.invalid, error.message);
     if (error instanceof ClientError && (!error.status || error.status >= 500)) {
       io.err(`Run status unknown. Retry with the same options and --request-id ${requestId}.`);
     }
@@ -62,10 +55,19 @@ export async function list({ flags, io, json, client, print }: CommandContext) {
   const runs = await client.get<RunSummary[]>(`/v1/runs?${qs}`);
   if (!runs.length && !json) { io.out(c.dim("No runs.")); return 0; }
   print(table(["RUN", "WORKFLOW", "STATUS", "STARTED", "DURATION", "TRIGGER"], runs.map((run) => [
-    run.id, run.workflowName, `${statusIcon(run.status)} ${run.status}${run.openInterventions ? c.yellow(` (${run.openInterventions} waiting)`) : ""}`,
+    run.id, run.workflowName, `${statusIcon(run.status)} ${run.status}${run.openInterventions ? c.yellow(` (${run.openInterventions} in inbox)`) : ""}`,
     fmtAgo(run.createdAt), fmtDur((run.endedAt ?? Date.now()) - run.createdAt), run.triggerType,
   ])), runs);
   return 0;
+}
+
+function stepStatus(step: StepView, runId: string): string {
+  const status = stepDisplayStatus(step.status);
+  let detail = "";
+  if (step.status === "interrupted") detail = `interrupted · oridag resume ${runId}`;
+  else if (step.held) detail = "held";
+  else if (step.status === "retry_wait" && step.nextRetryAt) detail = `retry at ${new Date(step.nextRetryAt).toLocaleString()}`;
+  return `${statusIcon(status)} ${status}${detail ? c.yellow(` (${detail})`) : ""}`;
 }
 
 export async function show({ rest, io, json, client, need }: CommandContext) {
@@ -74,9 +76,10 @@ export async function show({ rest, io, json, client, need }: CommandContext) {
   if (json) { io.out(JSON.stringify(run, null, 2)); return 0; }
   io.out(`${statusIcon(run.status)} ${c.bold(run.workflowName)} ${c.dim(run.id)}\n  ${run.status} · started ${fmtAgo(run.createdAt)} · ${fmtDur((run.endedAt ?? Date.now()) - run.createdAt)}${run.error ? `\n  ${c.red(run.error)}` : ""}`);
   io.out(table(["STEP", "HARNESS", "STATUS", "ATTEMPTS", "DURATION", ""], run.steps.map((step) => [
-    step.name, step.harness, `${statusIcon(step.status)} ${step.status}${step.held ? c.yellow(" (held)") : ""}`, String(step.attemptCount),
-    step.startedAt ? fmtDur((step.endedAt ?? Date.now()) - step.startedAt) : "", step.error ? c.dim(step.error.slice(0, 60)) : (step.nativeCommand ? c.dim(step.nativeCommand) : ""),
+    step.name, step.harness, stepStatus(step, run.id), String(step.attemptCount),
+    step.startedAt ? fmtDur((step.endedAt ?? Date.now()) - step.startedAt) : "", step.error ? c.dim(step.error) : (step.nativeCommand ? c.dim(step.nativeCommand) : ""),
   ])));
+  for (const item of run.interventions) io.out(`\n${formatIntervention(item)}`);
   return 0;
 }
 
@@ -109,38 +112,41 @@ export async function logs({ rest, flags, io, json, client, need }: CommandConte
 
 export async function inbox({ io, json, client, print }: CommandContext) {
   const list = await client.get<Intervention[]>("/v1/interventions?status=open");
-  if (!list.length && !json) { io.out(c.dim("Nothing is waiting for you.")); return 0; }
-  print(list.map((i) => `${c.yellow("?")} ${c.bold(i.title)}\n  ${c.dim(`${i.id} · ${i.workflowName} › ${i.stepId} · ${fmtAgo(i.createdAt)}`)}\n  ${i.kind === "question" ? `oridag answer ${i.id} "<text>"` : `oridag approve ${i.id}   |   oridag deny ${i.id}`}`).join("\n\n"), list);
+  if (!list.length && !json) { io.out(c.dim("Inbox is empty.")); return 0; }
+  print(list.map(formatIntervention).join("\n\n"), list);
   return 0;
 }
 
 export async function respond({ cmd, rest, flags, client, need, print }: CommandContext) {
   need(cmd === "answer" ? 2 : 1, cmd === "answer" ? "answer <id> <text>" : `${cmd} <id>`);
-  const body = cmd === "answer" ? { decision: "answer", text: rest.slice(1).join(" ") } : { decision: cmd === "approve" ? "allow" : "deny", text: flags.message };
-  const intervention = await client.post<Intervention>(`/v1/interventions/${rest[0]}/respond`, body);
-  print(`${cmd === "approve" ? "Approved" : cmd === "deny" ? "Denied" : "Answered"}: ${intervention.title}`, intervention);
+  const decision = cmd === "approve" ? "allow" : cmd;
+  const text = cmd === "answer" ? rest.slice(1).join(" ") : flags.message;
+  const intervention = await client.post<Intervention>(`/v1/interventions/${encodeURIComponent(rest[0])}/respond`, { decision, text });
+  print(`${decisionLabel(decision, intervention.payload.durable)}: ${intervention.title}`, intervention);
   return 0;
 }
 
 async function waitRun(client: OridagClient, runId: string, log: (line: string) => void) {
   const stepStatuses = new Map<string, string>();
-  let previousWaiting = 0;
+  const announced = new Set<string>();
   for (;;) {
     const run = await client.get<RunView>(`/v1/runs/${runId}`);
     for (const step of run.steps) {
-      if (stepStatuses.get(step.stepId) !== step.status) {
-        stepStatuses.set(step.stepId, step.status);
-        if (step.status !== "waiting_deps") log(`  ${statusIcon(step.status)} ${step.name}: ${step.status}${step.error ? c.dim(` — ${step.error}`) : ""}`);
+      const status = stepStatus(step, runId);
+      if (stepStatuses.get(step.stepId) !== status) {
+        stepStatuses.set(step.stepId, status);
+        log(`  ${step.name}: ${status}${step.error ? c.dim(` — ${step.error}`) : ""}`);
       }
     }
     if (["succeeded", "failed", "canceled", "interrupted"].includes(run.status)) {
       log(`${statusIcon(run.status)} run ${run.status}${run.error ? `: ${run.error}` : ""}`);
       return run;
     }
-    if (run.openInterventions && previousWaiting !== run.openInterventions) {
-      log(c.yellow("  ? waiting for you — run 'oridag inbox'"));
+    for (const item of run.interventions) {
+      if (item.status !== "open" || announced.has(item.id)) continue;
+      announced.add(item.id);
+      log(formatIntervention(item));
     }
-    previousWaiting = run.openInterventions;
     await delay(500);
   }
 }

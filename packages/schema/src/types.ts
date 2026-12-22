@@ -2,7 +2,7 @@ export const API_VERSION = "oridag.dev/v1alpha1" as const;
 
 export const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 export const MAX_RETRIES = 20;
-export const MAX_INPUT_LENGTH = 10_000;
+export const MAX_VARIABLE_LENGTH = 10_000;
 
 export type HarnessId = "claude-code" | "codex" | "kiro" | "fake";
 export const HARNESS_IDS: readonly HarnessId[] = ["claude-code", "codex", "kiro", "fake"];
@@ -13,6 +13,9 @@ export interface RetryPolicy {
   max: number;
   backoff?: { initial?: string; factor?: number; max?: string };
 }
+
+/** A new external wait can be checked without opting old workflows into failure retries. */
+export const DEFAULT_RECHECK = { max: 10, backoff: { initial: "5m", factor: 2, max: "6h" } } as const;
 
 export interface StepSettings {
   harness?: HarnessId;
@@ -46,20 +49,9 @@ export interface StepDef extends StepSettings {
   idempotent?: boolean;
 }
 
-export type InputType = "string" | "number" | "boolean";
-
-export interface InputSpec {
-  type?: InputType;
-  required?: boolean;
-  default?: string | number | boolean;
-  description?: string;
-  maxLength?: number;
-}
-
 export interface ManualTrigger {
   id: string;
   type: "manual";
-  inputs?: Record<string, InputSpec>;
 }
 
 export interface ScheduleTrigger {
@@ -70,7 +62,6 @@ export interface ScheduleTrigger {
   misfire?: "skip" | "run_once";
   overlap?: "allow" | "skip_if_running" | "queue";
   enabled?: boolean;
-  inputs?: Record<string, string | number | boolean>;
 }
 
 export type TriggerDef = ManualTrigger | ScheduleTrigger;
@@ -85,6 +76,7 @@ export interface WorkflowDef {
     annotations?: Record<string, string>;
   };
   defaults?: StepSettings;
+  variables?: Record<string, string | number | boolean>;
   taskTitle?: string;
   triggers?: TriggerDef[];
   steps: Record<string, StepDef>;
@@ -100,10 +92,11 @@ export interface ResolvedStep {
   workingDirectory: string;
   timeoutMs: number;
   idleTimeoutMs: number;
-  retry: { max: number; initialMs: number; factor: number; maxMs: number };
+  retry: { max: number; maxChecks: number; initialMs: number; factor: number; maxMs: number };
   concurrency: number;
   trust: TrustMode;
   interventionTimeoutMs: number;
+  decisionTimeoutMs: number | null;
   onInterventionTimeout: "fail" | "cancel";
   model?: string;
   outputs: Record<string, OutputDef>;

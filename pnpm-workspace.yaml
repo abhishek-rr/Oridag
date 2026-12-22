@@ -11,8 +11,3 @@ allowBuilds:
   electron: true
   esbuild: true
   electron-winstaller: false
-
-overrides:
-  # Electron's installer unzips with extract-zip 2, whose yauzl 2 stalls after the first file on Node 26:
-  # the install "succeeds" with no Electron app, and `pnpm desktop` fails. yauzl 3 keeps the same API.
-  "extract-zip>yauzl": "^3.4.0"

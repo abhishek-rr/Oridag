@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { del, post, put, useResource, type WorkflowView, type SettingsView } from "../api";
 import { Link, navigateNow, setLeaveGuard } from "../router";
 import { Icon } from "../icons";
-import { RunDialog } from "../components/RunDialog";
+import { RunButton } from "../components/RunButton";
+import { Inspector, InspectorToggle } from "../components/Inspector";
 import { Modal, toast, toastError } from "../components/ui";
-import { FlowCanvas, positions, START, type Selection } from "../editor/FlowCanvas";
-import { StepPanel, TriggerPanel, WorkflowPanel, type HarnessOption } from "../editor/Panels";
+import { FlowCanvas, positions, STEP_WIDTH, type CanvasContext, type Selection } from "../editor/FlowCanvas";
+import { CanvasMenu } from "../editor/CanvasMenu";
+import { StepPanel, WorkflowPanel, type HarnessOption } from "../editor/Panels";
 import {
-  ID_RE, blankWorkflow, cleanDef, diagTarget, nextStepId, removeStep, renameStep, schedules, setDependency, slug, wouldCycle, type Def, type Diag, type Pos,
+  ID_RE, blankWorkflow, cleanDef, diagTarget, nextStepId, removeStep, renameStep, schedules, setDependency, slug, wouldCycle, type Def, type Diag, type Pos, type Step,
 } from "../editor/model";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -41,6 +43,7 @@ export function EditorPage({ id }: { id: string }) {
   // A new workflow counts as unsaved only once something was changed.
   const [saved, setSaved] = useState<{ json: string; revision?: string } | null>(isNew ? { json: JSON.stringify(cleanDef(blankWorkflow())) } : null);
   const [selection, setSelectionState] = useState<Selection>(null);
+  const [collapsed, setCollapsed] = useState(false);
   const selRef = useRef<Selection>(null);
   const [paneKey, setPaneKey] = useState(0);
   /** `rename` keeps the side pane mounted, so focus and typing carry on across a step ID change. */
@@ -48,6 +51,7 @@ export function EditorPage({ id }: { id: string }) {
     const prev = selRef.current;
     selRef.current = sel;
     setSelectionState(sel);
+    if (!rename) setCollapsed(false);
     if (!rename && JSON.stringify(prev) !== JSON.stringify(sel)) setPaneKey((k) => k + 1);
   };
   // Steps added in this session take their ID from their name until the workflow is saved.
@@ -55,9 +59,11 @@ export function EditorPage({ id }: { id: string }) {
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [validation, setValidation] = useState<{ draft: string; diagnostics: Diag[]; yaml?: string }>();
   const [saving, setSaving] = useState(false);
-  const [running, setRunning] = useState<WorkflowView | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [menu, setMenu] = useState<"more" | "problems" | "keys" | null>(null);
+  const [menu, setMenu] = useState<"more" | "problems" | "keys" | CanvasContext | null>(null);
+  const dismissPopover = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+  };
   const [fitSignal, setFitSignal] = useState(0);
   const hist = useRef({ past: [] as Def[], future: [] as Def[], lastKey: "", lastAt: 0 });
   const [, bump] = useState(0);
@@ -122,7 +128,6 @@ export function EditorPage({ id }: { id: string }) {
   const errors = problems.filter((d) => d.severity === "error");
   const upToDate = !!checked;
   const problemSteps = useMemo(() => new Set(problems.filter((d) => d.path[0] === "steps").map((d) => String(d.path[1]))), [problems]);
-  const triggerProblem = problems.some((d) => d.path[0] === "triggers");
 
   useEffect(() => setLeaveGuard(() => dirty), [dirty]);
   useEffect(() => {
@@ -133,26 +138,41 @@ export function EditorPage({ id }: { id: string }) {
   // Drop a selection whose step no longer exists (after undo or delete).
   useEffect(() => { if (selection?.kind === "step" && def && !def.steps[selection.id]) setSelection(null); }, [def, selection]);
 
-  const addStep = (after?: string) => {
+  const addStep = (placement?: { after: string } | { copy: string } | { at: Pos }) => {
     const d = defRef.current;
     if (!d) return;
-    const sid = nextStepId(d.steps);
-    const pos = positions(d);
-    const layout: Record<string, Pos> = {};
-    for (const k of Object.keys(d.steps)) layout[k] = pos[k];
-    let p: Pos;
-    if (after && pos[after]) p = { x: pos[after].x + 270, y: pos[after].y };
-    else if (Object.keys(d.steps).length) p = { x: Math.max(...Object.values(layout).map((q) => q.x)) + 270, y: pos[START].y };
-    else p = { x: 250, y: 0 };
-    while (Object.values(layout).some((q) => Math.abs(q.x - p.x) < 200 && Math.abs(q.y - p.y) < 90)) p = { x: p.x, y: p.y + 110 };
-    layout[sid] = p;
+    const after = placement && "after" in placement ? placement.after : undefined;
+    const copy = placement && "copy" in placement ? placement.copy : undefined;
+    const at = placement && "at" in placement ? placement.at : undefined;
+    const layout = positions(d);
+    const existing = Object.values(layout);
+    const sid = nextStepId(d.steps, copy ? `${copy}-copy` : "step");
+    let step: Step;
+    let position: Pos;
+    if (copy) {
+      if (!d.steps[copy]) return;
+      const { dependsOn, inputs, ...settings } = d.steps[copy];
+      step = { ...settings, name: `${settings.name || copy} (copy)` };
+      position = { x: layout[copy].x, y: layout[copy].y + 110 };
+    } else {
+      if (after && !d.steps[after]) return;
+      step = { name: `Step ${existing.length + 1}`, prompt: "", ...(after ? { dependsOn: [after] } : {}) };
+      const anchor = after ? layout[after] : existing.reduce<Pos | undefined>(
+        (rightmost, pos) => !rightmost || pos.x > rightmost.x ? pos : rightmost, undefined,
+      );
+      position = at ?? (anchor ? { x: anchor.x + 270, y: anchor.y } : { x: 0, y: 0 });
+    }
+    while (!at && existing.some(q => Math.abs(q.x - position.x) < STEP_WIDTH && Math.abs(q.y - position.y) < 100)) {
+      position = { ...position, y: position.y + 110 };
+    }
+    layout[sid] = position;
     autoIds.current.add(sid);
-    const n = Object.keys(d.steps).length + 1;
-    update((x) => ({ ...x, steps: { ...x.steps, [sid]: { name: `Step ${n}`, prompt: "", ...(after ? { dependsOn: [after] } : {}) } }, "x-oridag-layout": layout }));
+    update(x => ({ ...x, steps: { ...x.steps, [sid]: step }, "x-oridag-layout": layout }));
     setSelection({ kind: "step", id: sid });
     setSelectedEdge(null);
-    setTimeout(() => setFitSignal((k) => k + 1), 60);
+    if (!at) setTimeout(() => setFitSignal(k => k + 1), 60);
   };
+  const addFromSelection = () => addStep(selRef.current?.kind === "step" ? { after: selRef.current.id } : undefined);
   const nameCommitted = (sid: string, name: string) => {
     const d = defRef.current;
     if (!d?.steps[sid] || !autoIds.current.has(sid)) return;
@@ -169,7 +189,8 @@ export function EditorPage({ id }: { id: string }) {
     const d = defRef.current;
     if (!d?.steps[sid]) return;
     update((x) => removeStep(x, sid));
-    setSelection(null);
+    if (selRef.current?.kind === "step" && selRef.current.id === sid) setSelection(null);
+    setSelectedEdge(null);
     toast(`Deleted ${d.steps[sid].name || sid}. ${MOD}+Z to undo.`);
   };
   const deleteEdge = (eid: string) => {
@@ -234,19 +255,34 @@ export function EditorPage({ id }: { id: string }) {
 
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (document.querySelector('[role="dialog"]')) {
+        if (menu === "keys" && e.key === "?" && !e.repeat) setMenu(null);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (menu) setMenu(null);
+        else { setSelection(null); setSelectedEdge(null); }
+        return;
+      }
+      if (menu || e.altKey) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); if (upToDate && !errors.length && (dirty || isNew)) void save(); return; }
+      const key = e.key.toLowerCase();
+      if (mod && key === "s") {
+        e.preventDefault();
+        if (!saving && upToDate && !errors.length && (dirty || isNew)) void save();
+        return;
+      }
       if (typing()) return;
-      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-      if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
-      if (mod) return;
+      if (mod && key === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+      if (e.ctrlKey && key === "y") { e.preventDefault(); redo(); return; }
+      if (mod || e.repeat) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedEdge) { e.preventDefault(); deleteEdge(selectedEdge); }
         else if (selRef.current?.kind === "step") { e.preventDefault(); deleteStep(selRef.current.id); }
-      } else if (e.key === "n" || e.key === "a") { e.preventDefault(); addStep(selRef.current?.kind === "step" ? selRef.current.id : undefined); }
-      else if (e.key === "Escape") { setSelection(null); setSelectedEdge(null); setMenu(null); }
-      else if (e.key === "?") setMenu((m) => (m === "keys" ? null : "keys"));
-      else if (e.key === "f") setFitSignal((n) => n + 1);
+      } else if (key === "n") { e.preventDefault(); addFromSelection(); }
+      else if (e.key === "?") setMenu("keys");
+      else if (key === "f") setFitSignal(n => n + 1);
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
@@ -269,11 +305,13 @@ export function EditorPage({ id }: { id: string }) {
     </label>
   );
 
-  const paneTitle = selection?.kind === "step" ? (def.steps[selection.id]?.name || selection.id) : selection?.kind === "trigger" ? "Start" : "Workflow settings";
-  const paneSub = selection?.kind === "step" ? "Step" : selection?.kind === "trigger" ? "Inputs and schedules" : "Applies to every step";
+  const context = typeof menu === "object" ? menu : null;
+  const target = context?.target;
+  const paneTitle = selection?.kind === "step" ? (def.steps[selection.id]?.name || selection.id) : "Workflow settings";
+  const settingsOpen = selection?.kind === "workflow" && !collapsed;
   const describe = (d: Diag) => {
     const t = diagTarget(d, def);
-    return t.kind === "step" ? (def.steps[t.id].name || t.id) : t.kind === "trigger" ? "Start" : "Workflow";
+    return t.kind === "step" ? (def.steps[t.id].name || t.id) : "Workflow";
   };
 
   return (
@@ -286,14 +324,14 @@ export function EditorPage({ id }: { id: string }) {
             onChange={(e) => update((x) => ({ ...x, metadata: { ...x.metadata, name: e.target.value } }), "name")} />
         </div>
         <div className="spacer" />
-        <div className="pop-anchor">
+        <div className="pop-anchor" onBlur={dismissPopover}>
           <button className={`pill btnlike ${!upToDate ? "" : errors.length ? "red" : problems.length ? "amber" : "green"}`} data-testid="validity" data-uptodate={upToDate ? "1" : "0"} onClick={() => setMenu(menu === "problems" ? null : "problems")} disabled={!upToDate || !problems.length}>
             <span className="d" />{!upToDate ? "Checking…" : errors.length ? `${errors.length} to fix` : problems.length ? `${problems.length} warning${problems.length > 1 ? "s" : ""}` : "Ready"}
           </button>
           {menu === "problems" && problems.length > 0 && (
             <div className="popover problems" data-testid="problems">
               {problems.map((d, i) => (
-                <button key={i} className="problem" onClick={() => { const t = diagTarget(d, def); setSelection(t.kind === "step" ? { kind: "step", id: t.id } : t); setMenu(null); }}>
+                <button key={i} className="problem" onClick={() => { setSelection(diagTarget(d, def)); setMenu(null); }}>
                   <Icon name="alert" size={14} className={d.severity === "error" ? "c-red" : "c-amber"} />
                   <span><span className="where">{describe(d)}</span>{d.message}</span>
                 </button>
@@ -301,11 +339,12 @@ export function EditorPage({ id }: { id: string }) {
             </div>
           )}
         </div>
-        <button className={`btn ghost ${selection?.kind === "workflow" ? "on" : ""}`} onClick={() => setSelection(selection?.kind === "workflow" ? null : { kind: "workflow" })} data-testid="workflow-settings"><Icon name="settings" size={15} /> Settings</button>
-        <div className="pop-anchor">
+        <button className={`btn ghost ${settingsOpen ? "on" : ""}`} onClick={() => setSelection(settingsOpen ? null : { kind: "workflow" })} data-testid="workflow-settings"><Icon name="settings" size={15} /> Settings</button>
+        <InspectorToggle open={!!selection && !collapsed} onClick={() => selection ? setCollapsed(!collapsed) : setSelection({ kind: "workflow" })} />
+        <div className="pop-anchor" onBlur={dismissPopover}>
           <button className="btn ghost icon" title="More" onClick={() => setMenu(menu === "more" ? null : "more")} data-testid="more"><Icon name="more" /></button>
           {menu === "more" && (
-            <div className="popover menu" onClick={() => setMenu(null)}>
+            <div className="popover menu" onClick={() => setMenu(current => current === "more" ? null : current)}>
               <button onClick={exportYaml} disabled={!checked?.yaml || !!errors.length} data-testid="export"><Icon name="download" size={14} /> Export as YAML</button>
               {!isNew && <button onClick={duplicate}><Icon name="copy" size={14} /> Duplicate</button>}
               <button onClick={() => setMenu("keys")}><Icon name="keyboard" size={14} /> Keyboard shortcuts</button>
@@ -313,20 +352,20 @@ export function EditorPage({ id }: { id: string }) {
             </div>
           )}
         </div>
-        {!isNew && <button className="btn" disabled={dirty || !wf || saved?.revision !== wf.revision?.id} onClick={() => wf && setRunning(wf)} title={dirty ? "Save first" : ""}><Icon name="play" size={13} /> Run</button>}
+        {!isNew && wf && <RunButton workflow={wf} disabled={dirty || saved?.revision !== wf.revision?.id} />}
         <button className="btn primary" disabled={saving || !upToDate || !!errors.length || (!dirty && !isNew)} onClick={() => void save()} data-testid="save"
           title={errors.length ? "Fix the problems first" : ""}>{saving ? "Saving…" : isNew ? "Create" : "Save"}</button>
       </div>
 
       <div className="wf-editor">
         <div className="canvas">
-          <FlowCanvas def={def} selection={selection} selectedEdge={selectedEdge} problemSteps={problemSteps} triggerProblem={triggerProblem}
+          <FlowCanvas def={def} selection={selection} selectedEdge={selectedEdge} problemSteps={problemSteps}
             defaultHarness={def.defaults?.harness ?? globals.harness} fitSignal={fitSignal}
             onSelect={(s) => { setSelection(s); setSelectedEdge(null); setMenu(null); }} onSelectEdge={(e) => { setSelectedEdge(e); if (e) setSelection(null); }}
-            onConnect={connect} onAddFirst={() => addStep()}
+            onConnect={connect} onContextMenu={setMenu} onAddFirst={() => addStep()}
             onLayout={(l) => update((x) => ({ ...x, "x-oridag-layout": l }))} />
           <div className="canvas-tools">
-            <button className="btn" onClick={() => addStep(selRef.current?.kind === "step" ? selRef.current.id : undefined)} data-testid="add-step" title="Add a step (N)"><Icon name="plus" size={14} /> Step</button>
+            <button className="btn" onClick={addFromSelection} data-testid="add-step" title="Add a step (N or Shift+N)"><Icon name="plus" size={14} /> Step</button>
             <div className="tool-group">
               <button className="btn ghost icon" onClick={undo} disabled={!hist.current.past.length} title={`Undo (${MOD}+Z)`}><Icon name="undo" size={15} /></button>
               <button className="btn ghost icon" onClick={redo} disabled={!hist.current.future.length} title={`Redo (${MOD}+Shift+Z)`}><Icon name="redo" size={15} /></button>
@@ -341,10 +380,10 @@ export function EditorPage({ id }: { id: string }) {
         </div>
 
         {selection && (
-          <aside className="side-pane" data-testid="side-pane">
+          <Inspector view="editor" collapsed={collapsed} onCollapse={setCollapsed}>
             <div className="side-pane-head">
               <div style={{ minWidth: 0 }}>
-                <div className="crumbs">{paneSub}</div>
+                {selection.kind === "step" && <div className="crumbs">Step</div>}
                 <h2 title={paneTitle}>{paneTitle}</h2>
               </div>
               <div className="spacer" />
@@ -352,22 +391,39 @@ export function EditorPage({ id }: { id: string }) {
             </div>
             <div className="side-pane-body">
               {selection.kind === "step" && def.steps[selection.id] && (
-                <StepPanel key={paneKey} id={selection.id} def={def} update={update} diags={problems} globals={globals} harnesses={harnesses}
+                <StepPanel decisionTimeout={settings?.defaults?.interventionTimeout} key={paneKey} id={selection.id} def={def} update={update} diags={problems} globals={globals} harnesses={harnesses}
                   onDelete={() => deleteStep(selection.id)} onRenamed={(to) => { autoIds.current.delete(selection.id); setSelection({ kind: "step", id: to }, true); }}
                   onNameCommit={(name) => nameCommitted(selection.id, name)} />
               )}
-              {selection.kind === "trigger" && <TriggerPanel def={def} update={update} diags={problems} scheduleToggle={scheduleToggle} />}
-              {selection.kind === "workflow" && <WorkflowPanel def={def} update={update} diags={problems} globals={globals} harnesses={harnesses} />}
+              {selection.kind === "workflow" && <WorkflowPanel def={def} update={update} diags={problems} globals={globals} harnesses={harnesses} scheduleToggle={scheduleToggle} />}
             </div>
-          </aside>
+          </Inspector>
         )}
       </div>
 
+      {context && target && (
+        <CanvasMenu point={context.point} onClose={() => setMenu(null)}>
+          {target.kind === "canvas" && <>
+            <button role="menuitem" onClick={() => addStep({ at: target.position })}><Icon name="plus" size={14} /> Add step here</button>
+            <button role="menuitem" onClick={() => { setSelectedEdge(null); setSelection({ kind: "workflow" }); }}><Icon name="settings" size={14} /> Workflow settings</button>
+          </>}
+          {target.kind === "step" && <>
+            <button role="menuitem" onClick={() => { setSelectedEdge(null); setSelection({ kind: "step", id: target.id }); }}><Icon name="edit" size={14} /> Edit step</button>
+            <button role="menuitem" aria-keyshortcuts="N Shift+N" onClick={() => addStep({ after: target.id })}><Icon name="plus" size={14} /> Add step after <kbd aria-hidden>N</kbd></button>
+            <button role="menuitem" onClick={() => addStep({ copy: target.id })}><Icon name="copy" size={14} /> Duplicate step</button>
+            <div className="sep" role="separator" />
+            <button role="menuitem" aria-keyshortcuts="Delete Backspace" className="danger" onClick={() => deleteStep(target.id)}><Icon name="trash" size={14} /> Delete step <kbd aria-hidden>Delete</kbd></button>
+          </>}
+          {target.kind === "edge" && (
+            <button role="menuitem" aria-keyshortcuts="Delete Backspace" className="danger" onClick={() => deleteEdge(target.id)}><Icon name="trash" size={14} /> Remove connection <kbd aria-hidden>Delete</kbd></button>
+          )}
+        </CanvasMenu>
+      )}
       {menu === "keys" && (
-        <Modal title="Keyboard shortcuts" onClose={() => setMenu(null)} width={420}>
+        <Modal title="Keyboard shortcuts" onClose={() => setMenu(null)} width={480}>
           <div className="keys">
-            {[["N", "Add a step (after the selected one)"], ["Delete", "Delete the selected step or connection"], [`${MOD} Z`, "Undo"], [`${MOD} Shift Z`, "Redo"],
-              [`${MOD} S`, "Save"], ["F", "Fit the graph to the window"], ["Esc", "Close the side panel"], ["?", "Show this list"]].map(([k, v]) => (
+            {[["N / Shift+N", "Add a step after the selected step, if any"], ["Delete / Backspace", "Delete the selected step or connection"], [`${MOD} Z`, "Undo"], [`${MOD} Shift Z`, "Redo"],
+              [`${MOD} S`, "Save"], ["F", "Show all steps in the window"], ["Esc", "Close a menu or panel, or clear selection"], ["?", "Show this list"]].map(([k, v]) => (
               <div key={k}><kbd>{k}</kbd><span>{v}</span></div>
             ))}
           </div>
@@ -381,7 +437,6 @@ export function EditorPage({ id }: { id: string }) {
           <p style={{ margin: 0 }}>Someone saved this workflow after you opened it, from the CLI or another window. Keep your version, or discard your edits and load theirs.</p>
         </Modal>
       )}
-      {running && <RunDialog workflow={running} onClose={() => setRunning(null)} />}
     </div>
   );
 }

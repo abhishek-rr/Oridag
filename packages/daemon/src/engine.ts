@@ -3,18 +3,20 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  newId, renderTemplate, resolveStep, topoOrder, validateInputs,
+  newId, renderTemplate, resolveStep, topoOrder, hasRunInputReference, RUN_INPUTS_REMOVED,
   type WorkflowDef, type ResolvedStep, type RunView, type HarnessId,
 } from "@oridag/schema";
 import { afterCommit, q, tx, type Database } from "./db.js";
 import { EventLog } from "./events.js";
 import { TaskService } from "./task.js";
-import { ApiError, conflict, invalid, notFound } from "./errors.js";
+import { readOutcome } from "./outcome.js";
+import { StepBlocks, planBlock, type Block, type InboxReply } from "./blocks.js";
+import { conflict, invalid, notFound } from "./errors.js";
 import type { Adapter, AttemptResult, InterventionAnswer, InterventionAsk } from "./adapters/types.js";
 import { buildPrompt, applyStopReason, retryDelay, type StopReason } from "./attempt.js";
 import { createRecorder, readTranscript, readLogTail } from "./transcripts.js";
 import { processStart, stopRecoveredProcess } from "./adapters/proc.js";
-import { listRunSummaries, summarizeRuns, attemptsByStep, listInterventions, type RunRow, type StepRow, type RunFilters } from "./run-queries.js";
+import { listRunSummaries, summarizeRuns, attemptsByStep, listInterventions, type RunRow, type StepRow, type InterventionRow, type RunFilters } from "./run-queries.js";
 import { WorkflowStore, type WorkflowInput } from "./workflows.js";
 import { ACTIVE_STEP, TERMINAL_STEP, TERMINAL_RUN, dependencyChange, runOutcome, type RunChange, type StepChange } from "./progress.js";
 import { applySettings, defaultSettings, type Settings } from "./settings.js";
@@ -33,7 +35,6 @@ interface ActiveAttempt {
 interface RunOptions {
   triggerId?: string;
   triggerType?: "manual" | "schedule";
-  inputs?: Record<string, unknown>;
   requestId?: string;
   expectedRevisionId?: string;
 }
@@ -51,6 +52,7 @@ export class Engine {
   private workspacesDir: string;
   private active = new Map<string, ActiveAttempt>();
   private readonly workflows: WorkflowStore;
+  private readonly blocks: StepBlocks;
   private tickQueued = false;
   private timer?: NodeJS.Timeout;
   private stopped = false;
@@ -62,6 +64,7 @@ export class Engine {
     this.workspacesDir = o.workspacesDir ?? join(dirname(o.logsDir), "workspaces");
     this.safeMode = !!o.safeMode;
     this.homeDir = o.homeDir ?? homedir();
+    this.blocks = new StepBlocks(o.db, o.events, o.tasks);
     this.workflows = new WorkflowStore(o.db, o.events, this.homeDir);
   }
 
@@ -147,27 +150,24 @@ export class Engine {
     if (options.triggerId && !selected) throw invalid(`unknown trigger '${options.triggerId}'`);
     const trigger = selected ?? (triggerType === "manual" ? { id: "manual", type: "manual" as const } : undefined);
     if (!trigger) throw invalid("no trigger");
-    let inputs: Record<string, unknown> = {};
-    if (trigger.type === "manual") {
-      const validated = validateInputs(trigger, options.inputs ?? {});
-      if (validated.errors.length) throw new ApiError(422, "invalid_inputs", validated.errors.map((e) => `${e.name}: ${e.message}`).join("; "), validated.errors);
-      inputs = validated.values;
-    } else inputs = { ...(trigger.inputs ?? {}) };
+    // Saved revisions can predate the current schema.
+    if (def.triggers?.some(t => Object.hasOwn(t, "inputs")) || hasRunInputReference(def.taskTitle ?? "") ||
+        Object.values(def.steps).some(step => hasRunInputReference(step.prompt))) throw invalid(RUN_INPUTS_REMOVED);
     if (this.safeMode && triggerType === "schedule") throw conflict("safe mode: schedules are paused");
     const runId = newId("run");
     const now = Date.now();
     const settings = this.settings();
     tx(this.db, () => {
-      q.run(this.db, `INSERT INTO runs(id,workflow_id,revision_id,trigger_id,trigger_type,request_id,inputs_json,defaults_json,status,created_at,started_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`, runId, workflowId, workflow.current_revision_id, trigger.id, trigger.type, options.requestId ?? null,
-        JSON.stringify(inputs), JSON.stringify(settings.defaults), "running", now, now);
+      q.run(this.db, `INSERT INTO runs(id,workflow_id,revision_id,trigger_id,trigger_type,request_id,defaults_json,status,created_at,started_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`, runId, workflowId, workflow.current_revision_id, trigger.id, trigger.type, options.requestId ?? null,
+        JSON.stringify(settings.defaults), "running", now, now);
       for (const stepId of Object.keys(def.steps)) {
         const step = resolveStep(def, stepId, settings.defaults);
         q.run(this.db, "INSERT INTO step_runs(id,run_id,step_id,status,harness,ready_at) VALUES (?,?,?,?,?,?)",
           newId("sr"), runId, stepId, step.dependsOn.length ? "waiting_deps" : "ready", step.harness, step.dependsOn.length ? null : now);
       }
-      const title = renderTemplate(def.taskTitle ?? def.metadata.name, { inputs, run: { id: runId } });
-      this.tasks.seed(runId, title, def.metadata.name, inputs);
+      const title = def.taskTitle && renderTemplate(def.taskTitle, { variables: def.variables, run: { id: runId } });
+      this.tasks.seed(runId, title);
       this.events.emitEvent("run.created", { runId, workflowId }, runId);
     });
     this.queueTick();
@@ -200,7 +200,6 @@ export class Engine {
     return {
       ...summarizeRuns(this.db, [run])[0], workflowName: wf?.name ?? run.workflow_id, definition: def, steps,
       interventions: this.listInterventions({ runId: id }),
-      taskVersion: this.tasks.latestVersion(id),
     };
   }
 
@@ -238,7 +237,10 @@ export class Engine {
     tx(this.db, () => {
       this.setRun(id, { status: "canceling", paused: 0 });
       for (const stepRun of q.all<StepRow>(this.db, "SELECT * FROM step_runs WHERE run_id=?", id)) {
-        if (!ACTIVE_STEP.includes(stepRun.status) && !TERMINAL_STEP.includes(stepRun.status)) this.setStep(stepRun, { status: "canceled", ended_at: Date.now() });
+        if (stepRun.status === "suspended") this.blocks.close(this.blocks.current(stepRun), "canceled");
+        if (!ACTIVE_STEP.includes(stepRun.status) && !TERMINAL_STEP.includes(stepRun.status)) {
+          this.setStep(stepRun, { status: "canceled", next_retry_at: null, ended_at: Date.now() });
+        }
       }
     });
     for (const attempt of this.active.values()) if (attempt.runId === id) { attempt.abortReason = "canceled"; attempt.abort.abort(); }
@@ -283,7 +285,8 @@ export class Engine {
       if (id !== stepId && !["blocked", "canceled", "failed_inputs", "interrupted"].includes(step.status)) continue;
       this.setStep(step, {
         status: "waiting_deps", error: null, error_code: null, next_retry_at: null, ended_at: null,
-        ...(id === stepId ? { retry_base: step.attempt_count } : {}),
+        // A direct retry inherits the step's own checkpoint. A rerun parent invalidates it.
+        ...(id === stepId ? { retry_base: step.attempt_count } : { task_checkpoint: null }),
       });
     }
     if (run.status !== "running") this.setRun(run.id, { status: "running", ended_at: null, error: null });
@@ -302,18 +305,38 @@ export class Engine {
     return listInterventions(this.db, filters);
   }
 
-  respondIntervention(id: string, answer: InterventionAnswer) {
-    const intervention = q.get<{ id: string; status: string; attempt_id: string; step_run_id: string; run_id: string; kind: string; payload_json: string; expires_at: number | null }>(this.db, "SELECT * FROM interventions WHERE id=?", id);
+  interventionArtifact(id: string) {
+    const item = q.get<InterventionRow>(this.db, "SELECT * FROM interventions WHERE id=? AND durable=1", id);
+    if (!item) throw notFound("intervention");
+    const { artifact, artifactDigest } = JSON.parse(item.payload_json);
+    if (!artifact || !artifactDigest) throw notFound("review artifact");
+    return { path: this.tasks.artifactPath(item.run_id, artifact.slice("artifacts/".length)), digest: artifactDigest };
+  }
+
+  respondIntervention(id: string, answer: InboxReply) {
+    const intervention = q.get<InterventionRow>(this.db, "SELECT * FROM interventions WHERE id=?", id);
     if (!intervention) throw notFound("intervention");
     if (intervention.status !== "open") throw conflict(`intervention is ${intervention.status}`);
-    if (answer.decision === "answer" && typeof answer.text !== "string") throw invalid("answer needs text");
-    if (intervention.kind === "approval" && answer.decision === "answer") throw invalid("a permission request takes allow or deny");
-    if (intervention.kind === "question" && (answer.decision === "allow" || answer.decision === "deny")) throw invalid("a question takes a text answer");
     if (answer.text !== undefined && (typeof answer.text !== "string" || answer.text.length > 20_000)) throw invalid("text must be a string up to 20,000 characters");
     if (intervention.expires_at !== null && intervention.expires_at <= Date.now()) {
       this.checkInterventionTimeouts();
       throw conflict("intervention has expired");
     }
+    if (intervention.durable) {
+      const step = q.get<StepRow>(this.db, "SELECT * FROM step_runs WHERE id=?", intervention.step_run_id)!;
+      try {
+        tx(this.db, () => this.setStep(step, this.blocks.resolve(step, intervention, answer)));
+      } catch (error) {
+        this.tasks.recoverFeedback(intervention.id);
+        throw error;
+      }
+      this.queueTick();
+      return listInterventions(this.db, { id })[0];
+    }
+    if (answer.decision === "check") throw invalid("only an external wait can be checked");
+    if (answer.decision === "answer" && typeof answer.text !== "string") throw invalid("answer needs text");
+    if (intervention.kind === "approval" && answer.decision === "answer") throw invalid("a permission request takes allow or deny");
+    if (intervention.kind === "question" && (answer.decision === "allow" || answer.decision === "deny")) throw invalid("a question takes a text answer");
     if (answer.optionId !== undefined) {
       const { options } = JSON.parse(intervention.payload_json) as InterventionAsk;
       const option = options?.find(option => option.id === answer.optionId);
@@ -326,7 +349,7 @@ export class Engine {
       throw conflict("the step that asked is no longer running");
     }
     this.closeIntervention(intervention, attempt, answer, "resolved");
-    return this.listInterventions({ runId: intervention.run_id }).find((x) => x.id === id);
+    return listInterventions(this.db, { id })[0];
   }
 
   private closeIntervention(intervention: { id: string; run_id: string; step_run_id: string; attempt_id: string }, attempt: ActiveAttempt, answer: InterventionAnswer, status: string) {
@@ -356,8 +379,18 @@ export class Engine {
 
   private checkInterventionTimeouts() {
     const now = Date.now();
-    for (const intervention of q.all<{ id: string; run_id: string; step_run_id: string; attempt_id: string; payload_json: string }>(
-      this.db, "SELECT * FROM interventions WHERE status='open' AND expires_at IS NOT NULL AND expires_at <= ?", now)) {
+    for (const intervention of q.all<InterventionRow>(this.db,
+      "SELECT * FROM interventions WHERE status='open' AND expires_at IS NOT NULL AND expires_at <= ?", now)) {
+      if (intervention.durable) {
+        const step = q.get<StepRow>(this.db, "SELECT * FROM step_runs WHERE id=?", intervention.step_run_id)!;
+        const cancel = JSON.parse(intervention.payload_json).onTimeout === "cancel";
+        tx(this.db, () => {
+          this.blocks.close(intervention, "expired");
+          this.setStep(step, { status: cancel ? "canceled" : "failed", ended_at: now,
+            error: "Request expired without a response", error_code: cancel ? "canceled" : "intervention_timeout" });
+        });
+        continue;
+      }
       const attempt = this.active.get(intervention.attempt_id);
       if (!attempt) { q.run(this.db, "UPDATE interventions SET status='orphaned', resolved_at=? WHERE id=?", now, intervention.id); continue; }
       const onTimeout = JSON.parse(intervention.payload_json).onTimeout ?? "fail";
@@ -394,6 +427,15 @@ export class Engine {
       // Parents first, so one pass propagates a failed dependency through every descendant.
       for (const id of topoOrder(workflow)) {
         const step = byId.get(id)!;
+        if (step.status === "suspended" && step.next_retry_at !== null && step.next_retry_at <= now
+            && !this.safeMode && !run.paused && !step.held) {
+          tx(this.db, () => {
+            const change = this.blocks.resolve(step, this.blocks.current(step), { decision: "check" });
+            this.setStep(step, change);
+            Object.assign(step, change);
+          });
+          continue;
+        }
         const parents = (workflow.steps[id].dependsOn ?? []).map(parent => byId.get(parent)!);
         const change = dependencyChange(step, parents, now);
         if (!change) continue;
@@ -408,8 +450,8 @@ export class Engine {
 
   private dispatch() {
     const settings = this.settings();
-    const ready = q.all<StepRow & { workflow_id: string; revision_id: string; inputs_json: string; defaults_json: string | null }>(this.db,
-      `SELECT s.*, r.workflow_id, r.revision_id, r.inputs_json, r.defaults_json FROM step_runs s JOIN runs r ON r.id=s.run_id
+    const ready = q.all<StepRow & { workflow_id: string; revision_id: string; defaults_json: string | null }>(this.db,
+      `SELECT s.*, r.workflow_id, r.revision_id, r.defaults_json FROM step_runs s JOIN runs r ON r.id=s.run_id
        WHERE s.status='ready' AND s.held=0 AND r.status='running' AND r.paused=0 ORDER BY s.ready_at, s.id`);
     for (const stepRun of ready) {
       if (this.active.size >= settings.maxConcurrent) return;
@@ -421,11 +463,11 @@ export class Engine {
       if (active.filter((attempt) => attempt.workflowId === stepRun.workflow_id && attempt.stepId === stepRun.step_id).length >= step.concurrency) continue;
       // kiro-cli keeps per-directory state; never run two in the same folder at once.
       if (step.harness === "kiro" && active.some((attempt) => attempt.harness === "kiro" && attempt.cwd === step.workingDirectory)) continue;
-      this.launch(stepRun, def, step, JSON.parse(stepRun.inputs_json));
+      this.launch(stepRun, def, step);
     }
   }
 
-  private launch(stepRun: StepRow & { workflow_id: string }, def: WorkflowDef, step: ResolvedStep, inputs: Record<string, unknown>) {
+  private launch(stepRun: StepRow & { workflow_id: string }, def: WorkflowDef, step: ResolvedStep) {
     const now = Date.now();
     const adapter = this.adapters[step.harness];
     // Pre-flight checks that fail the step without spending an attempt.
@@ -436,6 +478,14 @@ export class Engine {
       this.setStep(stepRun, { status: failure.code === "failed_inputs" ? "failed_inputs" : "failed", error: failure.message, error_code: failure.code, ended_at: now });
       this.queueTick();
       return;
+    }
+    if (stepRun.attempt_count > 0) {
+      const changed = tx(this.db, () => {
+        const review = this.blocks.refreshReview(stepRun, step);
+        if (review) this.setStep(stepRun, review);
+        return review;
+      });
+      if (changed) { this.queueTick(); return; }
     }
     const attemptId = newId("att");
     const n = stepRun.attempt_count + 1;
@@ -452,7 +502,7 @@ export class Engine {
       harness: step.harness, cwd: step.workingDirectory, abort: new AbortController(), pending: new Map(),
     };
     this.active.set(attemptId, attempt);
-    void this.execute(attempt, stepRun, def, step, inputs, n, nonce, logFile)
+    void this.execute(attempt, stepRun, def, step, n, nonce, logFile)
       .catch(error => this.persistenceFailure(error))
       .finally(() => {
         this.active.delete(attemptId);
@@ -461,6 +511,7 @@ export class Engine {
   }
 
   private preflight(stepRun: StepRow, step: ResolvedStep, adapter: Adapter | undefined): { code: string; message: string } | null {
+    if (hasRunInputReference(step.prompt)) return { code: "template", message: RUN_INPUTS_REMOVED };
     if (!adapter) return { code: "harness_unknown", message: `no adapter for harness '${step.harness}'` };
     if (step.workingDirectory === this.workspace(stepRun.run_id)) mkdirSync(step.workingDirectory, { recursive: true });
     if (!existsSync(step.workingDirectory)) return { code: "working_directory_missing", message: `working directory ${step.workingDirectory} does not exist` };
@@ -479,13 +530,14 @@ export class Engine {
         continue;
       }
       const digest = this.tasks.outputDigest(stepRun.run_id, output.file);
-      if (digest !== output.digest && required) return { code: "failed_inputs", message: `input '${name}' (${output.file}) changed or disappeared after '${from}' finished` };
+      const expected = output.file === "TASK.md" && stepRun.task_checkpoint ? stepRun.task_checkpoint : output.digest;
+      if (digest !== expected && required) return { code: "failed_inputs", message: `input '${name}' (${output.file}) changed or disappeared after '${from}' finished` };
     }
     return null;
   }
 
   private async execute(attempt: ActiveAttempt, stepRun: StepRow, workflow: WorkflowDef, step: ResolvedStep,
-    inputs: Record<string, unknown>, number: number, nonce: string, logFile: string) {
+    number: number, nonce: string, logFile: string) {
     const { attemptId, runId, stepId, abort } = attempt;
     const adapter = this.adapters[step.harness];
     const record = createRecorder(this.events, logFile, runId, stepId, attemptId);
@@ -502,12 +554,14 @@ export class Engine {
 
     let prepared = false;
     let result: AttemptResult;
+    let block: Block | null = null;
     try {
       mkdirSync(dirname(logFile), { recursive: true });
       const taskDir = this.tasks.prepareAttempt(runId, attemptId);
       prepared = true;
       const workspace = this.workspace(runId);
-      const prompt = buildPrompt(workspace, runId, workflow, step, inputs, taskDir);
+      const continuation = number > 1 ? this.blocks.continuation(stepRun) : undefined;
+      const prompt = buildPrompt(workspace, runId, workflow, step, taskDir, continuation);
       record({ kind: "status", text: step.workingDirectory === workspace
         ? `Starting ${adapter.label} in this run's workspace (${workspace})` : `Starting ${adapter.label} in ${step.workingDirectory}` });
       result = await adapter.run({
@@ -528,6 +582,21 @@ export class Engine {
         },
         ask: question => this.ask(attempt, stepRun, step, question),
       });
+      if (result.ok && !abort.signal.aborted && this.active.has(attemptId)) {
+        try {
+          const reported = readOutcome(taskDir);
+          const outcome = reported.status === "succeeded" && number > 1
+            ? this.blocks.requiredReview(stepRun, attemptId) ?? reported : reported;
+          if (outcome.status === "failed") {
+            result = { ...result, ok: false, errorCode: "agent_failed", error: outcome.error };
+          } else if (outcome.status === "blocked") {
+            block = planBlock(outcome, step, number - stepRun.retry_base);
+            if (!block) result = { ...result, ok: false, errorCode: "checks_exhausted", error: `Check limit reached: ${outcome.title}` };
+          }
+        } catch (error) {
+          result = { ...result, ok: false, errorCode: "invalid_outcome", error: (error as Error).message };
+        }
+      }
     } catch (error) {
       result = { ok: false, exitCode: null, errorCode: prepared ? "adapter_error" : "setup_error", error: (error as Error).message };
     } finally {
@@ -544,21 +613,24 @@ export class Engine {
       tx(this.db, () => {
         let outputs: unknown;
         if (prepared) {
-          const publication = this.tasks.publishAttempt(runId, attemptId, label, result.ok, step.outputs);
+          // A suspended step publishes progress, but final outputs are only required on success.
+          const declared = block && result.ok ? checkpointOutputs(step, block) : step.outputs;
+          const publication = this.tasks.publishAttempt(runId, attemptId, label, result.ok, declared);
           outputs = publication.outputs;
+          if (block && block.request.artifact) block.artifactDigest = publication.outputs["$review"]?.digest ?? undefined;
           warnings.push(...publication.warnings);
           if (publication.errorCode) {
             result = { ...result, ok: false, errorCode: publication.errorCode, error: publication.error };
           }
-          if (publication.version) this.events.emitEvent("task.updated", {
-            runId, by: stepId, version: publication.version, conflicts: publication.conflicts,
+          if (publication.changed) this.events.emitEvent("task.updated", {
+            runId, by: stepId, conflicts: publication.conflicts,
           }, runId);
         }
         afterCommit(this.db, () => {
           for (const text of warnings) record({ kind: "status", text });
-          record({ kind: "status", text: result.ok ? "Finished" : `Ended: ${result.error ?? result.errorCode}` });
+          record({ kind: "status", text: !result.ok ? `Ended: ${result.error ?? result.errorCode}` : block ? `Blocked: ${block.request.title}` : "Finished" });
         });
-        this.finishAttempt(attempt, step, number, result, outputs);
+        this.finishAttempt(attempt, step, number, result, outputs, block);
       });
     } catch (error) {
       // No downstream step may see files from a rolled-back publication.
@@ -592,14 +664,16 @@ export class Engine {
     this.events.emitEphemeral("daemon.updated", { safeMode: true });
   }
 
-  private finishAttempt(attempt: ActiveAttempt, step: ResolvedStep, number: number, result: AttemptResult, outputs?: unknown) {
+  private finishAttempt(attempt: ActiveAttempt, step: ResolvedStep, number: number, result: AttemptResult, outputs?: unknown, block: Block | null = null) {
     const { attemptId, runId, stepId } = attempt;
     const now = Date.now();
-    const status = result.ok ? "exited_ok" : result.errorCode === "canceled" ? "canceled" : result.errorCode === "interrupted" ? "lost" : "exited_error";
+    const status = result.ok ? (block ? "suspended" : "exited_ok") : result.errorCode === "canceled" ? "canceled" : result.errorCode === "interrupted" ? "lost" : "exited_error";
     q.run(this.db, `UPDATE attempts SET status=?, exit_code=?, error=?, error_code=?, session_ref=COALESCE(?, session_ref),
       ended_at=? WHERE id=?`, status, result.exitCode, result.error ?? null, result.errorCode ?? null, result.sessionRef ?? null, now, attemptId);
     const stepRun = this.requireStep(runId, stepId);
-    if (result.ok) {
+    if (result.ok && block) {
+      this.setStep(stepRun, this.blocks.open(stepRun, attemptId, block, step.onInterventionTimeout));
+    } else if (result.ok) {
       this.setStep(stepRun, { status: "succeeded", outputs_json: JSON.stringify(outputs), ended_at: now, session_ref: result.sessionRef ?? stepRun.session_ref });
     } else if (result.errorCode === "canceled" || this.requireRun(runId).status === "canceling") {
       this.setStep(stepRun, { status: "canceled", error: result.error ?? "canceled", error_code: "canceled", ended_at: now });
@@ -683,7 +757,7 @@ export class Engine {
         if (salvage) {
           const label = `${step.name ?? stepRun.step_id} (attempt ${stepRun.attempt_count})`;
           const merged = this.tasks.publishAttempt(runId, attemptId, label, false, {});
-          if (merged.version) this.events.emitEvent("task.updated", { runId, version: merged.version, by: stepRun.step_id }, runId);
+          if (merged.changed) this.events.emitEvent("task.updated", { runId, by: stepRun.step_id }, runId);
         }
         if (expired) q.run(this.db, "UPDATE interventions SET status='expired', resolved_at=? WHERE id=?", Date.now(), expired.id);
         const canceled = run.status === "canceling" || decision === "intervention_canceled";
@@ -712,7 +786,7 @@ export class Engine {
       }
       if (!uncertain) this.tasks.discardAttempt(runId, attemptId);
     }
-    const orphaned = q.run(this.db, "UPDATE interventions SET status='orphaned', resolved_at=? WHERE status IN ('open','sending')", Date.now());
+    const orphaned = q.run(this.db, "UPDATE interventions SET status='orphaned', resolved_at=? WHERE durable=0 AND status IN ('open','sending')", Date.now());
     if (Number(orphaned.changes)) this.events.emitEvent("intervention.updated", { status: "orphaned" });
     return { lost: rows.length, killed };
   }
@@ -730,6 +804,14 @@ export class Engine {
     if (!a) throw notFound("attempt");
     return a.log_path ? readLogTail(a.log_path, tailBytes) : "";
   }
+}
+
+/** Check conflicts for declared files and require any artifact linked from the Inbox. */
+function checkpointOutputs(step: ResolvedStep, block: Block): ResolvedStep["outputs"] {
+  const outputs: ResolvedStep["outputs"] = {};
+  for (const [name, { file }] of Object.entries(step.outputs)) outputs[name] = { file, required: false };
+  if (block.request.artifact) outputs["$review"] = { file: block.request.artifact };
+  return outputs;
 }
 
 export function downstreamOf(def: WorkflowDef, stepId: string): string[] {

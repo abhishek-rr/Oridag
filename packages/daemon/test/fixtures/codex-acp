@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { askOnce } from "./decision.mjs";
 // Stand-in ACP agent (like codex-acp) speaking JSON-RPC over stdio.
 import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
@@ -18,6 +19,7 @@ createInterface({ input: process.stdin }).on("line", async (l) => {
   }
   else if (m.method === "session/prompt") {
     const text = m.params.prompt[0].text;
+    askOnce(text);
     const sid = m.params.sessionId;
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `mode=${process.env.INITIAL_AGENT_MODE ?? "default"} codex=${process.env.CODEX_PATH ? "set" : "unset"}\n\n` } });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run npm test", kind: "execute", status: "pending" });

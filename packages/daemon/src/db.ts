@@ -42,7 +42,6 @@ const MIGRATIONS: string[] = [
     trigger_id TEXT NOT NULL,
     trigger_type TEXT NOT NULL,
     request_id TEXT,
-    inputs_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL,
     paused INTEGER NOT NULL DEFAULT 0,
     error TEXT,
@@ -106,16 +105,6 @@ const MIGRATIONS: string[] = [
     resolved_at INTEGER
   );
   CREATE INDEX interventions_status ON interventions(status);
-  CREATE TABLE task_versions (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    author TEXT NOT NULL,
-    note TEXT,
-    sha TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY(run_id, seq)
-  );
   CREATE TABLE events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL,
@@ -136,6 +125,11 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE schedule_state ADD COLUMN pending_at INTEGER;`,
   `CREATE INDEX attempts_step ON attempts(step_run_id, n);
    CREATE INDEX interventions_run ON interventions(run_id, status);`,
+  `ALTER TABLE interventions ADD COLUMN durable INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE step_runs ADD COLUMN task_checkpoint TEXT;
+   CREATE UNIQUE INDEX one_open_block ON interventions(step_run_id) WHERE durable=1 AND status='open';
+   CREATE INDEX block_history ON interventions(step_run_id, resolved_at) WHERE durable=1;`,
+  `DROP TABLE IF EXISTS task_versions;`,
 ];
 
 export function openDb(file: string): Database {

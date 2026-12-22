@@ -1,6 +1,6 @@
 import { readFileSync, existsSync, openSync, closeSync, mkdirSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import type { HealthView, SettingsView } from "@oridag/schema";
+import type { HealthView, Intervention, SettingsView } from "@oridag/schema";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
@@ -71,14 +71,14 @@ export async function stop({ client, print }: CommandContext) {
 export async function status({ client, print }: CommandContext) {
   const health = await client.get<HealthView & { startedAt: number; activeAttempts: number }>("/v1/health");
   const runs = await client.get<unknown[]>("/v1/runs?status=active");
-  const inbox = await client.get<unknown[]>("/v1/interventions?status=open");
+  const inbox = await client.get<Intervention[]>("/v1/interventions?status=open");
   const message = health.restartRequired ? "storage failure, restart required" : "steps paused, resume in Settings";
   const mode = health.safeMode ? c.yellow(` · SAFE MODE (${message})`) : "";
   print([
     `${c.green("●")} oridagd ${health.version} · pid ${health.pid} · up ${fmtDur(Date.now() - health.startedAt)}${mode}`,
-    `  ${runs.length} active run(s), ${health.activeAttempts} step(s) running, ${inbox.length} waiting for you`,
+    `  ${runs.length} active run(s), ${health.activeAttempts} step(s) running, ${inbox.length} in inbox`,
     `  socket ${client.socket}`,
-  ].join("\n"), { ...health, activeRuns: runs.length, openInterventions: inbox.length });
+  ].join("\n"), { ...health, activeRuns: runs.length, openInterventions: inbox.filter(item => item.kind !== "waiting").length });
   return 0;
 }
 

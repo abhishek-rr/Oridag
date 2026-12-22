@@ -29,6 +29,8 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Install CLI in a temporary home
+        run: node --test scripts/install.test.mjs
       - name: UI end-to-end
         if: runner.os == 'Linux'
         run: |

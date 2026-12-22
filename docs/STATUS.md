@@ -13,9 +13,9 @@ This page records what was built against [DESIGN.md](design/DESIGN.md) and [IMPL
 | S2 | Harness adapters: Claude (`claude -p` stream-json, `bypassPermissions`, MCP approval relay), Codex (ACP client for `codex-acp`, `agent-full-access`, `session/request_permission`), Kiro (`chat --no-interactive --trust-all-tools`, session ID from the sessions folder, one per working directory), and a scriptable test harness | Done |
 | S3 | DAG scheduler and Task | Done; details below |
 | S4 | Recovery, safe mode and service files | Done; details below |
-| S5 | Interventions: approvals and questions, timeouts (`fail` / `cancel`), orphaning on restart, cancel while waiting | Done |
-| S6 | UI: runs list, live DAG canvas, inspector (Transcript, Overview, Task with versions and edit, Artifacts), approval banners, Inbox, Settings (harness detection, defaults, limits, CLI paths, schedules, safe mode), run dialog with typed inputs; light and dark | Done |
-| S7 (editor) | Canvas editor: add, connect (drag) and delete steps; undo/redo and shortcuts; a settings pane per step, for the Start node (inputs, schedules) and for the workflow; inherited values shown; problems on fields and nodes; conflict dialog on save; duplicate; YAML only via export/import | Done |
+| S5 | Inbox approvals, changes, clarification, and scheduled checks survive restarts. Live permission requests remain tied to one agent process. | Done |
+| S6 | UI: runs list, live DAG canvas, inspector (Transcript, Overview, editable Task, Artifacts), approval banners, Inbox, Settings (harness detection, defaults, limits, CLI paths, schedules, safe mode), one-click runs, light and dark | Done |
+| S7 (editor) | Edit steps and dependencies on the canvas. Workflow settings include variables, schedules, and defaults. Supports undo/redo, shortcuts, inherited values, inline diagnostics, save conflicts, duplication and YAML export/import. | Done |
 | S7 (shell) | Electron shell: sandboxed renderer, `oridag://` protocol that serves the UI and proxies the API (including SSE); starts the daemon if needed, with the login shell's PATH; native folder picker; closing the window leaves runs going | Done |
 | — | Packaging: electron-builder (dmg and zip for macOS arm64/x64; AppImage and deb for Linux x64/arm64), daemon bundled into one file; GitHub Actions for CI (Linux, macOS) and tagged releases | Done; see below |
 | S8 | `oridag` CLI: every command in the README, `--json`, documented exit codes; `oridag ui` local server (token cookie, Host and Origin checks) | Done |
@@ -30,7 +30,7 @@ S3, DAG scheduler and Task:
 - Holds; pause and resume; cancel, which kills the process group.
 - Retries with backoff. A manual retry keeps the attempt history and resets the retry budget.
 - Overall and idle timeouts.
-- Blocked propagation.
+- A blocked step can resume. Failed dependencies cause downstream steps to be skipped.
 - `TASK.md` with per-attempt copies and a three-way merge. Failed attempts land in a callout, conflicts under "unmerged edits".
 - Versions, required outputs and digest-checked input bindings.
 
@@ -64,10 +64,10 @@ S4, recovery, safe mode and service files:
   - Kiro: text output and the sessions folder.
 - **UI end-to-end** (`pnpm test:e2e`): headless Chromium against the built UI.
   - Empty states.
-  - Building a workflow on the canvas: the side pane forms, Start inputs, workflow settings, the problems list, loop prevention, undo and redo, deleting a connection.
+  - Building a workflow on the canvas: the side pane forms, workflow settings, the problems list, loop prevention, undo and redo, deleting a connection.
   - No folder warning on a new workflow, and no "unsaved changes" prompt when nothing changed.
   - Export and import of YAML, including an import with errors.
-  - Running it with inputs and approving from the banner.
+  - Running it with variables and approving from the banner.
   - Reading the Task and artifacts; editing the Task.
   - Retrying a failed step.
   - Settings validation.
@@ -87,10 +87,9 @@ S4, recovery, safe mode and service files:
 
 - **Codex and Kiro.** Not run against the real CLIs; neither is installed here. Their adapters follow the documented protocols and pass the stand-in tests. The open questions are the design's V2 (codex-acp login reuse) and the Kiro items marked [U]: whether Kiro waits or fails when it still asks, and the exact session file names. Check these first on a real machine.
 - **The `codex-acp` package name.** The npx fallback runs `@agentclientprotocol/codex-acp`, as recorded in D-19. If that name is wrong, install `codex-acp` on PATH or set its path in Settings.
-- **macOS.** All runs were on Linux. Not exercised on macOS:
+- **macOS.** Not exercised on macOS:
   - The launchd service (`launchctl bootstrap`).
   - `ps -o lstart` for process start times.
-  - The `hiddenInset` title bar.
 - **Acceptance items not implemented in v0.1:**
   - A7: retry with an edited config. A retry uses the run's original revision.
   - F7: marking an attempt as handed off. The resume command is shown, but the hand-off is not recorded.

@@ -21,6 +21,14 @@ const make = async (harness: string, prompt: string, extra = "") =>
   (await e.c.post("/v1/workflows", { yaml: wf(e.project, `  s:\n    harness: ${harness}\n    prompt: "${prompt}"\n${extra}`).replace("Test flow", `${harness} ${Math.random()}`) })).workflow;
 const run = async (wfId: string) => (await e.c.post(`/v1/workflows/${wfId}/runs`, {})).run;
 
+it.each(["claude-code", "codex", "kiro"])("continues a trusted %s step after a prompt-driven question", async harness => {
+  const { id } = await run((await make(harness, "ASK_ONCE")).id);
+  const iv = await waitFor(async () => (await e.c.get(`/v1/interventions?status=open&runId=${id}`))[0]);
+  expect(iv).toMatchObject({ kind: "question", payload: { durable: true } });
+  await e.c.post(`/v1/interventions/${iv.id}/respond`, { decision: "answer", text: "weekly" });
+  expect((await runTo(e.c, id)).steps[0]).toMatchObject({ status: "succeeded", attemptCount: 2 });
+});
+
 describe("argument building", () => {
   it("claude uses bypassPermissions plus the approval relay, and default mode for trust: ask", () => {
     const a = claudeArgs({ taskDir: "/t", trust: "trusted" }, "sid", "/m.json");

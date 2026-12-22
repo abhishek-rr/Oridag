@@ -1,0 +1,47 @@
+# A weekday report for a Git checkout. Supply the project with --dir at apply time.
+apiVersion: oridag.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: Weekday change report
+
+# Variables are saved with the workflow. They are not run-time questions.
+# Prompts and taskTitle expand ${variables.name} and ${run.id}.
+variables:
+  area: docs
+taskTitle: "Changes in ${variables.area} for ${run.id}"
+
+# Use the user's IANA time zone and five numeric cron fields.
+# New scheduled workflows start disabled. Enable with oridag enable <workflow-id>.
+triggers:
+  - id: weekdays
+    type: schedule
+    cron: "0 9 * * 1-5"
+    timezone: America/Toronto
+    misfire: skip
+    overlap: skip_if_running
+
+steps:
+  collect:
+    prompt: |
+      List commits affecting ${variables.area} in the last 24 hours.
+      Save commit IDs and subjects in artifacts/commits.md.
+      If none match, write "No changes" to that file.
+    outputs:
+      commits: { file: artifacts/commits.md }
+
+  draft:
+    # An input must reference an upstream output. It creates no dependency by itself.
+    dependsOn: [collect]
+    inputs:
+      source: { from: collect.commits }
+    prompt: |
+      Read the source file and write a short report in artifacts/report.md.
+      Ask for approval of the report in Oridag before finishing.
+      If the reviewer requests changes, revise the report and ask again.
+    outputs:
+      report: { file: artifacts/report.md }
+
+# Files are required by default. For an optional file, set required: false
+# on both the output and its input and explain how to handle its absence.
+# A review pauses the step when the agent reports a blocked approval to Oridag.
+# Oridag supplies that protocol. Tool permissions are a separate control.

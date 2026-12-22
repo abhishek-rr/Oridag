@@ -55,7 +55,7 @@ Oridag defines, runs and inspects **local workflows of agent steps**. A workflow
 | D-08 | **Approvals are skipped by default for every run.** A run stops in *Waiting for approval* only when the harness itself still asks | Owner, 2026-12-08 |
 | D-10 | No webhooks in the MVP | Owner, 2026-12-08 |
 | D-12 | macOS and Linux first | Owner, 2026-12-07 |
-| D-03 | **Task primitive:** one free-form `TASK.md` plus `artifacts/` per run, shared by all steps. Oridag adds per-attempt copies, a merge on exit and version history. No MCP or CLI is needed for steps | Owner, 2026-12-08 |
+| D-03 | **Task primitive:** one free-form `TASK.md` plus `artifacts/` per run, shared by all steps. Each attempt edits a private copy that Oridag merges on exit. No MCP or CLI is needed for steps | Owner, 2026-12-08 |
 | D-04 | A step waiting for approval holds its concurrency slot by default. A per-step option releases it where the harness can resume | Adopted recommendation |
 | D-05 | Workflow definitions are owned by the daemon. YAML is import/export with a semantic round-trip guarantee | Adopted recommendation |
 | D-06 | Promotion control is a **step admission hold**. Edge pauses are deferred | Adopted recommendation |
@@ -137,7 +137,7 @@ flowchart LR
 - **StepRun:** one per step per run.
 - **StepAttempt:** one per execution try. It carries an epoch (fencing token), pid, process start time and launch nonce.
 - **ProviderSession:** an opaque reference.
-- **Task:** one per run, holding `TASK.md` and `artifacts/` on disk, with a version per merge. See [08](08-task-primitive.md).
+- **Task:** one per run, holding `TASK.md` and `artifacts/` on disk. See [08](08-task-primitive.md).
 - **InterventionRequest.**
 
 How retry, continue, retry-with-edits, rerun-from-step and replay differ is defined in [02 §3.1](02-architecture.md#31-action-semantics-r).
@@ -167,7 +167,7 @@ Scenario traces: [02 §5.5](02-architecture.md#55-required-review-scenarios).
 ### 4.4 Task and artifacts
 
 - **Task folder:** each run has a Task folder with `TASK.md` (free-form shared notes) and `artifacts/`. Each attempt works on its own copy (`ORIDAG_TASK_DIR`). The prompt preamble inlines `TASK.md` when it is under 16 KiB and states the convention: append a `### <step name>` section and put files in `artifacts/`.
-- **Merge on exit:** at every attempt end (any outcome), Oridag three-way-merges the copy into the canonical folder. Failed or interrupted attempts are merged inside a labelled callout. On a conflict, the step's edits are kept under "(unmerged edits)". Every merge saves an attributed version, so diffs and restore are always available.
+- **Merge on exit:** at every attempt end (any outcome), Oridag three-way-merges the copy into the canonical folder. Failed or interrupted attempts are merged inside a labelled callout. On a conflict, the step's edits are kept under "(unmerged edits)".
 - **Optional declared outputs** (`outputs: { design: { file: artifacts/design.md, required: true } }`): checked when the attempt exits successfully (otherwise `missing_output`). Their digests are recorded, and a dependent step bound to them gets `failed_inputs` if the file changed or disappeared.
 - **No implicit context:** transcripts and model memory never cross steps.
 

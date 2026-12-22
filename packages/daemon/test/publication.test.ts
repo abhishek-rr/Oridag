@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -20,7 +20,7 @@ function open() {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "publication-"));
   open();
-  tasks.seed(run, "Demo", "Demo", {});
+  tasks.seed(run);
 });
 afterEach(() => {
   db.close();
@@ -35,7 +35,7 @@ describe("attempt publication", () => {
     writeFileSync(join(first, report), "first");
     writeFileSync(join(second, report), "second");
     writeFileSync(join(third, "TASK.md"), "partial");
-    expect(publish("a").outputs.report.digest).toBe(sha256("first"));
+    expect(publish("a")).toMatchObject({ changed: true, outputs: { report: { digest: sha256("first") } } });
     expect(publish("b")).toMatchObject({ errorCode: "output_conflict", outputs: {} });
     expect(read(report)).toBe("first");
     expect(read("artifacts/.unfinished/b/report.md")).toBe("second");
@@ -47,7 +47,7 @@ describe("attempt publication", () => {
   it("checks the private TASK.md against concurrent writers when it is a declared output", () => {
     const declared = { notes: { file: "TASK.md" } };
     tasks.prepareAttempt(run, "a");
-    tasks.write(run, "another writer", 1);
+    tasks.write(run, "another writer");
     const stale = tx(db, () => tasks.publishAttempt(run, "a", "a", true, declared));
     expect(stale).toMatchObject({ errorCode: "output_conflict", outputs: {} });
     tasks.prepareAttempt(run, "b");
@@ -62,7 +62,7 @@ describe("attempt publication", () => {
     publish("a");
     const failed = tasks.prepareAttempt(run, "b");
     writeFileSync(join(failed, report), "partial");
-    tasks.mergeAttempt(run, "b", "bad", false);
+    tx(db, () => tasks.publishAttempt(run, "b", "bad", false, {}));
     const next = tasks.prepareAttempt(run, "c");
     expect(readdirSync(join(next, "artifacts"))).toEqual(["report.md"]);
     const result = publish("c");
@@ -89,7 +89,7 @@ describe("attempt publication", () => {
     expect(read(report)).toBe("old");
     expect(existsSync(join(tasks.dir(run), "artifacts/new"))).toBe(false);
     expect(readFileSync(join(work, report), "utf8")).toBe("new");
-    tasks.mergeAttempt(run, "a", "lost", false);
+    tx(db, () => tasks.publishAttempt(run, "a", "lost", false, {}));
     expect(tasks.read(run).content).toContain("new notes");
     expect(read(report)).toBe("old");
   });
@@ -127,38 +127,14 @@ describe("attempt publication", () => {
     tasks.recoverPublications();
     expect(existsSync(work)).toBe(false);
     expect(read(report)).toBe("published");
-    expect(tasks.read(run)).toEqual({ content: "published notes", version: 2 });
+    expect(tasks.read(run)).toEqual({ content: "published notes" });
   });
 });
 
-describe("user edits", () => {
-  it("leaves ordinary external edits alone on restart", () => {
-    writeFileSync(tasks.file(run), "external edits");
-    tasks.reconcile(run);
-    expect(tasks.read(run).content).toBe("external edits");
-  });
-
-  it("restores the previous version after a failed database write", () => {
-    const prior = tasks.read(run);
-    db.exec("CREATE TRIGGER reject_edit BEFORE INSERT ON task_versions BEGIN SELECT RAISE(ABORT, 'simulated failure'); END");
-    expect(() => tasks.write(run, "edit", prior.version)).toThrow("simulated failure");
-    expect(tasks.read(run)).toEqual(prior);
-  });
-
-  it("recovers the last committed version without losing interrupted edits", () => {
-    const prior = tasks.read(run);
-    const marker = join(root, "tasks", ".pending-edits", run);
-    mkdirSync(join(root, "tasks", ".pending-edits"), { recursive: true });
-    writeFileSync(marker, "");
-    writeFileSync(tasks.file(run), "pending edit");
-    tasks.recoverPublications();
-    expect(existsSync(marker)).toBe(false);
-    expect(tasks.read(run)).toEqual(prior);
-    const files = readdirSync(join(tasks.dir(run), ".versions"));
-    expect(files.map((file) => read(".versions/" + file))).toContain("pending edit");
-    writeFileSync(marker, "");
-    rmSync(tasks.file(run));
-    tasks.reconcile(run);
-    expect(tasks.read(run)).toEqual(prior);
-  });
+it("detects a stale draft even when TASK.md was edited outside the app", () => {
+  const original = tasks.read(run).content;
+  writeFileSync(tasks.file(run), "external edits");
+  expect(() => tasks.write(run, "draft", sha256(original))).toThrow("changed");
+  tasks.recoverPublications();
+  expect(tasks.read(run).content).toBe("external edits");
 });

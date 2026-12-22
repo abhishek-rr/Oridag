@@ -30,6 +30,20 @@ export const post = <T = any>(p: string, b: unknown = {}) => api<T>("POST", p, b
 export const put = <T = any>(p: string, b: unknown, h?: Record<string, string>) => api<T>("PUT", p, b, h);
 export const del = <T = any>(p: string) => api<T>("DELETE", p);
 
+export async function artifactText(source: { interventionId: string } | { runId: string; path: string }): Promise<string> {
+  const url = "interventionId" in source
+    ? `/v1/interventions/${source.interventionId}/artifact`
+    : `/v1/runs/${source.runId}/artifacts/${source.path.split("/").map(encodeURIComponent).join("/")}`;
+  const res = await fetch(base + url);
+  if (res.status === 409) throw new Error("This artifact changed. Request a new review before approving.");
+  if (!res.ok) throw new Error("Artifact unavailable");
+  if (Number(res.headers.get("content-length")) > 2_000_000) {
+    await res.body?.cancel();
+    return "File too large to preview";
+  }
+  return res.text();
+}
+
 // ───────── live events ─────────
 export interface LiveEvent { seq: number; type: string; runId?: string; data: Record<string, any>; ts: number }
 type Listener = (e: LiveEvent) => void;

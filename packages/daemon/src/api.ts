@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import type { Engine } from "./engine.js";
 import type { OridagEvent } from "./events.js";
-import { ApiError, badRequest, invalid, notFound } from "./errors.js";
+import { sha256 } from "./task.js";
+import { ApiError, badRequest, conflict, invalid, notFound } from "./errors.js";
 import type { LoginManager } from "./login.js";
 
 export interface ApiContext {
@@ -96,11 +97,11 @@ export function createApi(ctx: ApiContext): Server {
   add("GET", "/v1/revisions/:id/yaml", (_r, p) => ({ yaml: engine.revisionYaml(p.id) }));
   add("POST", "/v1/workflows/:id/runs", (_r, p, b) => {
     const o = body(b);
-    if (o.inputs !== undefined && !isObject(o.inputs)) throw badRequest("inputs must be an object");
+    if (o.inputs !== undefined) throw badRequest("Set variables on the workflow instead of sending run inputs.");
     if (o.requestId !== undefined && typeof o.requestId !== "string") throw invalid("requestId must be a string");
     if (o.triggerId !== undefined && typeof o.triggerId !== "string") throw badRequest("triggerId must be a string");
     if (o.expectedRevisionId !== undefined && typeof o.expectedRevisionId !== "string") throw badRequest("expectedRevisionId must be a string");
-    return engine.startRun(p.id, { expectedRevisionId: o.expectedRevisionId, inputs: o.inputs, requestId: o.requestId, triggerId: o.triggerId });
+    return engine.startRun(p.id, { expectedRevisionId: o.expectedRevisionId, requestId: o.requestId, triggerId: o.triggerId });
   });
 
   add("GET", "/v1/runs", (_r, _p, _b, u) => engine.listRuns({
@@ -115,17 +116,15 @@ export function createApi(ctx: ApiContext): Server {
   add("POST", "/v1/runs/:id/steps/:step/hold", (_r, p) => engine.holdStep(p.id, p.step, true));
   add("POST", "/v1/runs/:id/steps/:step/release", (_r, p) => engine.holdStep(p.id, p.step, false));
   add("GET", "/v1/runs/:id/task", (_r, p) => { engine.getRun(p.id); return engine.tasks.read(p.id); });
-  add("PUT", "/v1/runs/:id/task", (_r, p, b) => {
+  add("PUT", "/v1/runs/:id/task", (req, p, b) => {
     const o = body(b);
-    if (typeof o.content !== "string") throw badRequest("content must be a string");
-    if (o.version !== undefined && (typeof o.version !== "number" || !Number.isSafeInteger(o.version) || o.version < 0)) throw badRequest("version must be a non-negative integer");
+    if (typeof o.content !== "string" || Object.keys(o).length !== 1) throw badRequest("expected only a content string");
+    const match = req.headers["if-match"];
+    if (match !== undefined && !/^"[a-f0-9]{64}"$/.test(match)) throw badRequest("invalid Task digest");
     engine.getRun(p.id);
-    const version = engine.tasks.write(p.id, o.content, o.version);
-    engine.events.emitEvent("task.updated", { runId: p.id, version, by: "you" }, p.id);
-    return { version };
+    engine.tasks.write(p.id, o.content, match?.slice(1, -1));
+    engine.events.emitEvent("task.updated", { runId: p.id, by: "you" }, p.id);
   });
-  add("GET", "/v1/runs/:id/task/versions", (_r, p) => engine.tasks.versions(p.id));
-  add("GET", "/v1/runs/:id/task/versions/:seq", (_r, p) => ({ content: engine.tasks.versionContent(p.id, Number(p.seq)) }));
   add("GET", "/v1/runs/:id/artifacts", (_r, p) => { engine.getRun(p.id); return engine.tasks.artifacts(p.id); });
 
   add("GET", "/v1/attempts/:id/events", (_r, p) => engine.attemptEvents(p.id));
@@ -133,11 +132,15 @@ export function createApi(ctx: ApiContext): Server {
   add("GET", "/v1/interventions", (_r, _p, _b, u) => engine.listInterventions({ status: u.searchParams.get("status") ?? undefined, runId: u.searchParams.get("runId") ?? undefined }));
   add("POST", "/v1/interventions/:id/respond", (_r, p, b) => {
     const { decision, optionId, text } = body(b);
-    if (decision !== "allow" && decision !== "deny" && decision !== "answer" && decision !== "cancel") {
-      throw invalid("decision must be allow, deny, answer or cancel");
+    if (decision !== "allow" && decision !== "deny" && decision !== "answer" && decision !== "check" && decision !== "cancel") {
+      throw invalid("decision must be allow, deny, answer, check or cancel");
     }
     if (optionId !== undefined && typeof optionId !== "string") throw invalid("optionId must be a string");
     if (text !== undefined && typeof text !== "string") throw invalid("text must be a string");
+    if (decision === "check") {
+      if (optionId !== undefined || text !== undefined) throw invalid("check takes no options or text");
+      return engine.respondIntervention(p.id, { decision });
+    }
     return engine.respondIntervention(p.id, { decision, optionId, text });
   });
 
@@ -145,6 +148,15 @@ export function createApi(ctx: ApiContext): Server {
     try {
       const url = new URL(req.url ?? "/", "http://oridag");
       if (req.method === "GET" && url.pathname === "/v1/events") return sse(req, res, url, ctx);
+      const preview = /^\/v1\/interventions\/([^/]+)\/artifact$/.exec(url.pathname);
+      if (req.method === "GET" && preview) {
+        const item = engine.interventionArtifact(preview[1]);
+        const bytes = existsSync(item.path) && statSync(item.path).isFile() ? readFileSync(item.path) : null;
+        if (!bytes || sha256(bytes) !== item.digest) throw conflict("The artifact changed after the request");
+        res.writeHead(200, { "content-type": "text/plain", "content-length": bytes.length,
+          "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "no-store" });
+        return res.end(bytes);
+      }
       const art = /^\/v1\/runs\/([^/]+)\/artifacts\/(.+)$/.exec(url.pathname);
       if (req.method === "GET" && art) return sendFile(res, engine.tasks.artifactPath(art[1], decodeURIComponent(art[2])));
       for (const r of routes) {

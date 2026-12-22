@@ -3,14 +3,13 @@ import { useRef, useState } from "react";
 import { post, useResource, type WorkflowView, type SettingsView } from "../api";
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
-import { RunDialog } from "../components/RunDialog";
+import { RunButton } from "../components/RunButton";
 import { MonoLogo } from "../components/Logo";
 import { Empty, HARNESS_LABEL, Modal, Skeleton, StatusPill, fmtAgo, toast, toastError } from "../components/ui";
 
 export function WorkflowsPage() {
   const { data, loading, error } = useResource<WorkflowView[]>("/v1/workflows", (e) => e.type.startsWith("workflow.") || e.type === "run.updated" || e.type === "run.created");
   const { data: settings } = useResource<SettingsView>("/v1/settings", event => event.type === "settings.updated");
-  const [running, setRunning] = useState<WorkflowView | null>(null);
   const [importErrors, setImportErrors] = useState<{ file: string; list: Diagnostic[] } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const importFile = async (f: File) => {
@@ -56,7 +55,7 @@ export function WorkflowsPage() {
                 <span className="meta">{w.lastRun && fmtAgo(w.lastRun.createdAt)}</span>
                 <span className="h-stack">
                   <Link to={`workflows/${w.id}`} className="btn sm ghost"><Icon name="edit" size={14} /> Edit</Link>
-                  <button className="btn sm" onClick={() => setRunning(w)} data-testid={`run-${w.id}`}><Icon name="play" size={13} /> Run</button>
+                  <RunButton workflow={w} small />
                 </span>
               </div>
             );
@@ -70,7 +69,6 @@ export function WorkflowsPage() {
           </div>
         </Modal>
       )}
-      {running && <RunDialog workflow={running} onClose={() => setRunning(null)} />}
     </div>
   );
 }

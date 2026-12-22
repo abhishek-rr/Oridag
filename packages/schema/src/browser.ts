@@ -2,4 +2,4 @@
 export * from "./types.js";
 export * from "./duration.js";
 export * from "./resolve.js";
-export type * from "./views.js";
+export * from "./views.js";

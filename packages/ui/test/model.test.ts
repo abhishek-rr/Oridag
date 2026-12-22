@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanDef, describeCron, nextStepId, removeStep, renameInput, renameStep, setDependency, slug, upstreamOf, wouldCycle, type Def } from "../src/editor/model";
+import { cleanDef, describeCron, nextStepId, removeStep, renameStep, renameVariable, setDependency, slug, upstreamOf, wouldCycle, type Def } from "../src/editor/model";
 
 const def = (): Def => ({
   apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "W" },
@@ -43,18 +43,18 @@ describe("editor model", () => {
     expect(setDependency(original, "plan", "build", true)).toBe(original);
   });
 
-  it("renames inputs in prompts, task title and schedules without changing unrelated templates", () => {
+  it("renames only the workflow variable and preserves empty values", () => {
     const original = def();
-    original.triggers = [
-      { id: "manual", type: "manual", inputs: { name: { required: true } } },
-      { id: "nightly", type: "schedule", cron: "0 1 * * *", timezone: "UTC", inputs: { name: "audit" } },
-    ];
-    original.taskTitle = "Plan ${ inputs.name }";
-    original.steps.plan.prompt = "${inputs.name} ${inputs.nameSuffix} ${run.id}";
-    const renamed = renameInput(original, "name", "topic");
-    expect(renamed.triggers?.map(t => t.inputs)).toEqual([{ topic: { required: true } }, { topic: "audit" }]);
-    expect(renamed.taskTitle).toBe("Plan ${inputs.topic}");
-    expect(renamed.steps.plan.prompt).toBe("${inputs.topic} ${inputs.nameSuffix} ${run.id}");
+    original.variables = { ticket: "ENG-123", note: "" };
+    original.taskTitle = "Plan ${ variables.ticket }";
+    original.steps.plan.prompt = "${variables.ticket} ${variables.ticketSuffix} ${run.id}";
+    original.steps.build.prompt = "Build ${variables.ticket}";
+    const renamed = cleanDef(renameVariable(original, "ticket", "issue"));
+    expect(renamed.variables).toEqual({ issue: "ENG-123", note: "" });
+    expect(renamed.taskTitle).toBe("Plan ${variables.issue}");
+    expect(renamed.steps.plan.prompt).toBe("${variables.issue} ${variables.ticketSuffix} ${run.id}");
+    expect(renamed.steps.build.prompt).toBe("Build ${variables.issue}");
+    expect(renameVariable(original, "ticket", "note")).toBe(original);
   });
 
   it("detects cycles and upstream steps", () => {

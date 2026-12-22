@@ -1,6 +1,6 @@
 # Maintaining Oridag
 
-**Start with the run ID.** A workflow is a reusable graph. A run selects one revision, trigger and set of inputs. Each node has one step run, which can accumulate multiple attempts. An intervention addresses one live attempt. The Task belongs to the whole run.
+**Start with the run ID.** A workflow is a reusable graph. Each run uses one trigger and a saved revision with its workflow variables. Each node has one step run, which can accumulate multiple attempts. A tool permission belongs to a live attempt. A workflow decision can outlive its attempt. The Task belongs to the whole run.
 
 ## Follow one run
 
@@ -17,7 +17,9 @@ The daemon owns state. The scheduler chooses **when to request a run**. The engi
 |---|---|---|
 | Pause | Attempts continue and can finish | No new steps in this run. The paused flag overlays the stored running status. |
 | Hold | No interruption | This step waits even if all dependencies succeed. Release preserves queue order. |
-| User approval pending | Keeps the slot. Idle timeout pauses, overall timeout continues. | Other steps can use remaining capacity. |
+| Tool permission pending | Keeps the slot. Idle timeout pauses, overall timeout continues. | Other steps can use remaining capacity. |
+| Workflow decision pending | The agent exits and publishes its progress. | A reply schedules a fresh attempt. |
+| External wait | The agent exits and releases capacity. | The next check time or **Check now** schedules a fresh attempt. |
 | Approval expires | Fail or cancel this attempt according to policy | Dependants need success. Siblings can finish. |
 | Cancel run | Stop process groups and close questions | No new work. Mark canceled after draining. |
 | Interrupted attempt | Verify the old process has stopped before automatic replay | Only idempotent and safely stopped work requeues automatically. Resume explicitly retries interrupted steps. |
@@ -25,12 +27,22 @@ The daemon owns state. The scheduler chooses **when to request a run**. The engi
 
 A queued schedule keeps the first pending occurrence even beyond the misfire grace period. Further overlaps coalesce. The request ID comes from the trigger and scheduled time. Disabling or semantically editing a workflow clears the cursor and pending occurrence. The next schedule check establishes a fresh starting point.
 
+## Follow a blocked step
+
+The [shared prompt](../packages/daemon/src/attempt.ts) describes a file protocol for all providers. After a successful process exit, [readOutcome](../packages/daemon/src/outcome.ts) checks `oridag-result.json` in the private Task folder. A missing file preserves the original success behavior. Invalid reports fail the step. The file stays private to the attempt.
+
+[StepBlocks](../packages/daemon/src/blocks.ts) records a durable Inbox entry in the same transaction as the checkpoint. It verifies linked artifacts at review time. Only final success requires all declared outputs. A request for changes keeps review mandatory even if the next agent reports success.
+
+The scheduler checks `step_runs.next_retry_at` in `Engine.advance`. Cron starts new runs and has no role in resuming a step. Both the timer and **Check now** close the same open request. Human replies update the Task and advance `retry_base` so those continuations do not spend the retry budget. Recovery orphans live tool requests and leaves durable blocks intact.
+
+The CLI and UI use [stepDisplayStatus](../packages/schema/src/views.ts). Raw JSON preserves the old diagnostic states. In particular, `blocked` means an upstream failure and displays as **Skipped**. A durable wait uses `suspended` and displays as **Blocked**.
+
 ## Data and restart rules
 
 - [Daemon startup](../packages/daemon/src/daemon.ts) claims the data directory before recovery. The exclusive transaction on a separate SQLite file lasts for the daemon’s lifetime. Leave the owner file in place. The PID file helps older clients locate a daemon. A socket override does not grant a second writer.
 - [Database migrations](../packages/daemon/src/db.ts) run in order. Before upgrading, stop the daemon and back up the entire data directory, including Tasks and logs. A newer schema is rejected. To downgrade, restore the pre-upgrade copy. Avoid running an older daemon against migrated state.
 - Keep `tx` callbacks synchronous. Nested calls share the outer transaction. [EventLog](../packages/daemon/src/events.ts) broadcasts durable rows after commit. A cursor outside retention returns 410. Refetch state after reconnect. Live output has a separate per-attempt position and the transcript endpoint returns the last 5,000 entries. Raw logs may contain sensitive data. The stored `logRetentionDays` setting does not delete files.
-- [TaskService](../packages/daemon/src/task.ts) keeps version blobs in `.versions`. User edits carry their original version. Attempt publication saves an undo manifest before replacing files and discards it after SQLite commits. Restart undoes incomplete publication before salvaging notes. Look under `artifacts/.unfinished` and `artifacts/.conflicts` for alternate files. A failed recovery may retain the private copy under `.attempts/<attempt-id>/work`. Check that copy and the project before retrying.
+- [TaskService](../packages/daemon/src/task.ts) writes the current `TASK.md` atomically. The editor sends the SHA-256 digest of the text it opened in `If-Match`. A mismatch returns 409 and leaves the draft open. Inbox replies keep an undo file in `.pending-feedback` until the decision commits. On restart, an open request means the reply rolled back and the original text must be restored. Attempt publication saves an undo manifest before replacing files and discards it after SQLite commits. Restart undoes incomplete publication before salvaging notes. Look under `artifacts/.unfinished` and `artifacts/.conflicts` for alternate files. A failed recovery may retain the private copy under `.attempts/<attempt-id>/work`. Check that copy and the project before retrying.
 - [Process recovery](../packages/daemon/src/adapters/proc.ts) checks the process start marker before signaling a group. Uncertain identity requires human review. Ordinary safe mode suspends dispatch and schedules. When health reports `restartRequired`, fix the storage problem and restart so recovery can reconcile durable state.
 
 ## Where to change behavior

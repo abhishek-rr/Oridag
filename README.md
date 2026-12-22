@@ -11,11 +11,81 @@ design ──► implement (Codex) ──► review (Kiro)
    └─────► docs (Claude) ─────────┘
 ```
 
+## Install
+
+On macOS or Linux, install [Node.js](https://nodejs.org/) 22.13 or later with npm. The following command uses Bash, curl, and tar to run the [installer](install.sh) from `main`. It builds the CLI, daemon, and web UI.
+
+```sh
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/abhishek-rr/Oridag/main/install.sh | sh'
+```
+
+If you already have the source, run `./install.sh` from the repository root instead. Both methods download build dependencies. You don't need sudo or a global pnpm installation.
+
+The installer puts `oridag` in `~/.local/bin` and its files in `~/.local/lib/oridag`. If needed, it adds `~/.local/bin` to your shell profile for zsh, bash, fish, or sh. Open a new terminal or run the command the installer prints.
+
+## Quick start
+
+Run these commands from any directory.
+
+```sh
+oridag start
+oridag status
+oridag doctor
+```
+
+`oridag start` starts the daemon or connects to the one already running. `oridag status` shows its process ID and active runs. `oridag doctor` checks which coding agents are installed and signed in.
+
+To run a workflow, sign in to at least one of Claude Code (`claude`), Codex (`codex`), or Kiro (`kiro-cli`). For Codex, Oridag uses `codex-acp` when available and falls back to `npx -y @agentclientprotocol/codex-acp`.
+
+Run `oridag ui` to open the web UI in your browser. Press Ctrl-C to stop the web server. The daemon keeps running until you run `oridag stop`.
+
+To update, let active runs finish, stop the daemon, and back up `~/.oridag`. Run the installer again, then run `oridag start`.
+
+### Desktop app
+
+The desktop app has its own installer. Check [Releases](https://github.com/abhishek-rr/Oridag/releases) for available builds.
+
+- On **macOS**, open the DMG for your Mac (arm64 for Apple silicon, x64 for Intel). Drag Oridag to Applications. macOS can block the first launch of a build that Apple hasn't notarized.
+- On **Linux**, make the AppImage executable and open it, or install the `.deb` package.
+
+Launch Oridag from your applications menu. It starts the daemon if needed and shares it with the CLI. Quitting the app leaves the daemon and workflows running.
+
+### Start the daemon at login
+
+Run `oridag service install` to install a launchd LaunchAgent on macOS or a systemd user service on Linux.
+
+On Linux, systemd stops user services at logout unless lingering is on. To keep the daemon running after you disconnect from a server, run `sudo loginctl enable-linger $USER`.
+
+## Create a workflow with your agent
+
+In an Oridag checkout, start a chat in Codex with `$oridag-workflow` or in Claude Code with `/oridag-workflow`. Describe what you want to happen.
+
+> Every Monday at 9 a.m. Toronto time, summarize the last week's commits in this repo. Save a report and ask me to review it. Give me the YAML without running it.
+
+The [workflow skill](.agents/skills/oridag-workflow/SKILL.md) helps your agent write the file and check it with `oridag validate`. Validation works without a running daemon. Review the file, then choose **Workflows → Import** or run `oridag apply -f workflow.yaml --dir "$PWD"` from the target project. New scheduled workflows start disabled.
+
+Outside the checkout, point your agent to the installed skill. The CLI installer leaves your agent settings alone.
+
+> Read `~/.local/lib/oridag/skills/oridag-workflow/SKILL.md` and use it to create my Oridag workflow.
+
+To use the shortcut in every project, run the command for your agent once after installing the CLI.
+
+```sh
+# Codex
+mkdir -p ~/.agents/skills && ln -s ~/.local/lib/oridag/skills/oridag-workflow ~/.agents/skills/
+
+# Claude Code
+mkdir -p ~/.claude/skills && ln -s ~/.local/lib/oridag/skills/oridag-workflow ~/.claude/skills/
+```
+
+Desktop packages include the same folder under `resources/skills/oridag-workflow` on Linux and `Oridag.app/Contents/Resources/skills/oridag-workflow` on macOS. Install the CLI for command-line validation.
+
 ## How it works
 
-- **Approvals are skipped by default.** Claude runs with `bypassPermissions`, Codex in `agent-full-access`, and Kiro with `--trust-all-tools`. If a harness still asks for permission, the step pauses and the request waits in the **Inbox** until you allow or deny it.
+- **Tool permissions are trusted by default.** Claude runs with `bypassPermissions`, Codex in `agent-full-access`, and Kiro with `--trust-all-tools`. If a harness still asks for permission, the step pauses and the request waits in the **Inbox** until you allow or deny it.
 - **`trust: ask`** on a step makes the harness ask before it runs tools. This works for Claude and Codex. Kiro can't ask, so validation rejects it there.
-- **Task.** Each attempt works on a private copy of `TASK.md`, and its edits are merged back when it ends. Notes from parallel steps are all kept. Edits from a failed attempt are kept too, inside a "did not finish" callout. True conflicts go under an "unmerged edits" heading, so nothing is lost. Every change is versioned, and you can edit `TASK.md` yourself.
+- **Workflow decisions.** Ask for review in the step prompt. An agent can also request clarification or wait for a pull request to merge. [How the Inbox works](#how-the-inbox-works) explains how the step resumes.
+- **Task.** Each attempt works on a private copy of `TASK.md`, and its edits are merged back when it ends. Notes from parallel steps are all kept. Edits from a failed attempt are kept too, inside a "did not finish" callout. True conflicts go under an "unmerged edits" heading, so nothing is lost. You can edit `TASK.md` yourself. If the file changes while you edit, Oridag keeps your draft and shows the current text for review.
 - **Outputs and inputs.** A step can declare required output files (`outputs`). Later steps can bind to them (`inputs`). If a required file is missing, the step fails with `missing_output`. If a bound file changes after it was produced, the downstream step fails with `failed_inputs`. Conflicting declared writes fail with `output_conflict`. Oridag warns if a declared output is unchanged from the inherited copy.
 - **Reliability.**
   - New runs retain inherited workflow execution settings through retries. Capacity limits and executable paths stay live.
@@ -27,92 +97,23 @@ design ──► implement (Codex) ──► review (Kiro)
 - **Schedules.** Cron triggers run in an IANA timezone. If the machine was off or asleep at the scheduled time, `misfire: skip` drops that run and `misfire: run_once` runs it once afterwards. When a run is still going at the next scheduled time, choose `allow`, `skip_if_running` or `queue`. Queue keeps one pending run at the first overlapping time until it can start. Disabling the workflow or creating a new revision clears that pending run.
 - **Open in terminal.** Every step records its harness session. Copy `claude --resume …`, `codex resume …` or `kiro-cli chat --resume-id …` to continue that session yourself.
 
-## Install
-
-Download the desktop app from [Releases](https://github.com/abhishek-rr/oridag/releases):
-
-- **macOS**: `Oridag-<version>-mac-arm64.dmg` (Apple silicon) or `-mac-x64.dmg` (Intel). Until releases are signed and notarized, macOS blocks the first launch: open **System Settings › Privacy & Security** and click **Open Anyway**.
-- **Linux**: `Oridag-<version>-linux-x86_64.AppImage` (make it executable, then run it), or the `.deb`.
-
-The app starts the background service the first time it opens. You still need at least one harness CLI, installed and signed in (see Requirements).
-
-To build from source, read on.
-
-## Requirements
-
-- macOS or Linux, Node.js ≥ 22.13, pnpm.
-- At least one harness CLI, installed and signed in:
-  - Claude Code: `claude`.
-  - Codex: `codex`, plus `codex-acp`. If `codex-acp` isn't installed, Oridag runs it with `npx -y @agentclientprotocol/codex-acp`.
-  - Kiro: `kiro-cli`.
-
-## Quick start
-
-```bash
-pnpm install
-```
-
-```bash
-pnpm build
-```
-
-```bash
-pnpm oridag start
-```
-
-```bash
-pnpm oridag doctor
-```
-
-`oridag start` launches the daemon in the background. `oridag doctor` shows which harnesses it found and whether each one is signed in.
-
-To try an example from the CLI, import it and point it at one of your projects:
-
-```bash
-pnpm oridag apply -f examples/feature-pipeline.yaml --dir ~/code/your-project
-```
-
-```bash
-pnpm oridag run "Feature pipeline" -i feature="health endpoint" --wait
-```
-
-Open the UI:
-
-```bash
-pnpm oridag ui
-```
-
-This opens a web UI on 127.0.0.1. Or launch the desktop app:
-
-```bash
-pnpm desktop
-```
-
-To keep the daemon running across logins, install the service (a launchd LaunchAgent on macOS, a systemd user unit on Linux):
-
-```bash
-pnpm oridag service install
-```
-
-On Linux, systemd stops your services when you log out unless lingering is on for your user; `service install` says so when it's off. On a server you reach over SSH, turn it on once: `sudo loginctl enable-linger $USER`.
-
 ## The UI
 
 - **Runs.** Every run, with live status and a badge when a run is waiting for you.
 - **Run view.** A live graph of the steps, plus an inspector with these tabs:
   - **Transcript**: messages, tool calls and errors from each attempt, streamed live.
-  - **Overview**: the step's error, its attempts, its outputs and the "open in terminal" command.
-  - **Task**: the rendered `TASK.md`, its version history and an editor.
+  - **Overview** shows run details and a copyable run ID. Select a step to see its error, attempts, outputs and "open in terminal" command.
+  - **Task** shows the current `TASK.md` and lets you edit it. New files start with the log unless you set a custom `taskTitle`.
   - **Artifacts**.
 
-  Approvals show up as a banner with Allow and Deny buttons.
-- **Workflows → editor.** A canvas of steps, starting from a **Start** node.
+  Open requests appear above the graph. The overview retains past decisions. The **⋯** menu lets you copy the run ID or, in the desktop app, open the folder containing `TASK.md` and `artifacts/`.
+- **Workflows → editor.** Click **Add a step** on the empty canvas. Steps with no dependencies can run as soon as the run begins.
   - Add steps with **+ Step** (or `N`), connect them by dragging from a step's right edge, and delete with `Delete`. Loops are refused. Undo and redo work as usual.
   - Click a step to open its settings on the right: name, prompt, which steps it runs after, the files it produces and uses, and agent and limits (harness, model, project folder, permissions, time limits, retries). Blank fields inherit from the workflow or from Settings, and the inherited value is shown.
-  - Click **Start** for run inputs and schedules. **Settings** holds the workflow's name, project folder and defaults.
+  - Open **Settings** for the workflow's name, project folder, variables, schedules, and step defaults. Click **Run** to start the saved revision immediately.
   - Problems show on the step and next to the field, and the header lists them. Saving creates a new revision; moving nodes alone doesn't. Runs in progress keep the revision they started with.
   - YAML is only for moving workflows around: **Export as YAML** in the editor's menu, **Import** on the Workflows page.
-- **Inbox.** Every open approval and question across all runs.
+- **Inbox.** Decisions, questions, and external waits across all runs. The badge counts requests that need your attention.
 - **Settings.**
   - Harness detection, including whether each CLI is signed in. A harness that isn't gets a warning here and a mark on **Settings** in the sidebar.
   - Default project folder (optional), harness and timeouts.
@@ -122,6 +123,29 @@ On Linux, systemd stops your services when you log out unless lingering is on fo
   - Leaving safe mode.
 
 It works in light and dark mode.
+
+### How the Inbox works
+
+Steps appear as **Pending**, **Running**, **Blocked**, **Succeeded**, **Failed**, or **Canceled**. A step that cannot run because a dependency failed appears as **Skipped**. Open a step to see the reason and its attempts.
+
+| Request | What you can do | What happens next |
+|---|---|---|
+| Approval | Review the linked artifact. Choose **Approve** or **Request changes** with feedback. | The agent resumes with your decision. A revised draft needs approval again. |
+| Clarification | Enter an answer and choose **Submit**. | The agent resumes with the answer in its Task. |
+| Waiting | Open the external link or choose **Check now**. | Oridag checks again at the time shown. This entry does not increase the badge count. |
+| Tool permission | Choose **Allow** or **Deny**. | The running agent receives your choice for that tool call. |
+
+A prompt such as "Save the design in artifacts/plan.md and ask me to review it before implementation" requests a workflow decision. The agent must report the request to Oridag. Prompt wording alone cannot guarantee a pause before a tool runs. Use tool permissions to control individual actions.
+
+For external reviews, ask the agent to record the PR link and addressed comments in the Task. Have it address new feedback, wait while the PR is open, and finish after merge. The agent checks the PR with its own tools on each attempt. Oridag does not need a GitHub webhook.
+
+A blocked agent saves progress and exits. Each answer or scheduled check starts a fresh attempt with that progress. These waits survive a daemon restart and use no agent slot. A live tool permission keeps the process and its overall timeout running.
+
+Under **Advanced**, one retry policy controls transient failures and external checks. Each retry or check spends one unit of the shared budget. **Check now** brings the next check forward. Answers and approvals cost no retries.
+
+- Without a policy, failures get no automatic retries. External waits get up to 10 checks. The delay starts at 5 minutes and doubles up to 6 hours.
+- With an explicit `retry.max`, both use that limit. Omitted backoff fields retain the existing 30-second initial delay, multiplier of 2, and 10-minute cap. A limit of zero disables both. Exhaustion fails the step.
+- Approvals and questions wait for a reply unless you set `interventionTimeout` on the step, workflow, or global defaults. Live tool requests default to 24 hours, subject to the step timeout.
 
 ### Signing in to a harness
 
@@ -159,11 +183,19 @@ Build a workflow in the desktop app, then move it to a server and run it with th
 
 ## CLI
 
+To try the [feature pipeline](examples/feature-pipeline.yaml) from a checkout, sign in to all three agents and choose a disposable project. The workflow edits files and skips approvals by default.
+
+```sh
+oridag apply -f examples/feature-pipeline.yaml --dir ~/code/your-project
+oridag run "Feature pipeline" --wait
+```
+
 ```
 oridag start | stop | status | doctor | daemon | ui | service install|uninstall|print | settings [set <key> <value> | unset <key>]
 oridag validate <file> | apply -f <file> [--dir PATH] | workflows | export <wf> | delete <wf> | enable|disable <wf> | schedules
-oridag run <wf> [-i k=v]... [--request-id ID] [--wait] | runs | show <run> | cancel|pause|resume <run> | retry <run> <step>
-oridag task <run> | logs <run> [step] [-f] | inbox | approve <id> | deny <id> | answer <id> <text>
+oridag run <wf> [--request-id ID] [--wait] | runs | show <run> | cancel|pause|resume <run> | retry <run> <step>
+oridag task <run> | logs <run> [step] [-f] | inbox
+oridag approve <id> | deny <id> [--message "<feedback>"] | answer <id> <text> | check <id>
 ```
 
 `last` works anywhere a run ID is expected. `--json` gives output a script can read.
@@ -184,25 +216,31 @@ Exit codes:
 
 ## Workflow file
 
-See `examples/` and [docs/design/03-workflow-schema-artifacts-triggers.md](docs/design/03-workflow-schema-artifacts-triggers.md). The essentials:
+Choose where to put a value based on when you know it.
+
+- **Workflow variables** stay fixed for a saved revision. Define them in **Settings → Variables** or in YAML. Step prompts and the Task title can use `${variables.repository}`. Values are plain text, numbers or booleans and are included in exports. Keep secrets out of them.
+- **Task context** holds what steps discover. If the first step claims an issue from a queue, have it record the ticket link in `TASK.md` and save any files in `artifacts/`. Make the consuming steps depend on it.
+
+For an older workflow, remove `inputs` from manual and schedule triggers. Move fixed values into `variables` and change `${inputs.ticket}` to `${variables.ticket}` in prompts and task titles. Keep step-level `inputs` for files. If the ticket changes each run, have the first step fetch it from the queue.
+
+See [examples](examples/) for more workflows.
 
 ```yaml
 apiVersion: oridag.dev/v1alpha1
 kind: Workflow
 metadata: { name: Example }
+variables: { repository: acme/store, ticket: ENG-123 }
 defaults: { harness: claude-code, workingDirectory: /abs/path/to/project, timeout: 30m }   # workingDirectory is optional
-triggers:
-  - { id: manual, type: manual, inputs: { ticket: { required: true } } }
 steps:
   plan:
-    prompt: "Plan the work for ${inputs.ticket}. Save it to artifacts/plan.md."
+    prompt: "Plan the work for ${variables.ticket} in ${variables.repository}. Save it to artifacts/plan.md."
     outputs: { plan: { file: artifacts/plan.md } }
   build:
     dependsOn: [plan]
     harness: codex
     inputs: { plan: { from: plan.plan } }
     retry: { max: 2, backoff: { initial: 30s } }
-    prompt: Implement the plan and run the tests.
+    prompt: "Implement the plan for ${variables.repository} and run the tests."
 ```
 
 ## Layout
@@ -225,7 +263,19 @@ Where your data lives:
 - **Tasks.** `<data>/tasks/<run-id>/TASK.md`.
 - **Transcripts and raw logs.** `<data>/logs/<run-id>/`.
 
-## Building the desktop app
+## Development
+
+To run from a checkout, install Node.js 22.13 or later and pnpm. From the repository root, run the following commands.
+
+```sh
+pnpm install
+pnpm build
+pnpm desktop
+```
+
+Use `pnpm oridag status` to run the CLI from this build. The desktop app and installed CLI use the same data directory by default.
+
+### Building the desktop app
 
 ```bash
 pnpm dist
@@ -240,12 +290,21 @@ Tagged pushes (`v*`) build macOS and Linux packages in GitHub Actions and attach
 ```bash
 pnpm build
 pnpm test
+node --test scripts/install.test.mjs
 pnpm test:e2e
 ```
 
 `pnpm test` runs the unit and integration tests (schema, daemon, adapters, schedules, edge cases, CLI) against a real daemon over its socket. `pnpm test:e2e` drives the built UI in headless Chromium. It needs `pnpm build` first, and once per machine `pnpm exec playwright install chromium` to download the browser.
 
-To check the staged Electron app from a graphical session, run `node apps/desktop/scripts/stage.mjs` followed by `node apps/desktop/scripts/smoke.mjs`. This starts an isolated daemon, runs a fake workflow through the CLI, checks the renderer and reopens the window. The native dialog response is simulated.
+The installer test serves this checkout over local HTTP and runs the install command with real curl. It downloads dependencies from npm, installs into a temporary home directory, and runs a fake workflow. It also checks failed downloads and upgrades.
+
+After publishing to `main`, run the same check against GitHub to verify the public download URLs. This executes the published installer on your machine.
+
+```sh
+ORIDAG_TEST_PUBLIC=1 node --test scripts/install.test.mjs
+```
+
+To check the staged Electron app from a graphical session, run `node apps/desktop/scripts/stage.mjs` followed by `node apps/desktop/scripts/smoke.mjs`. The smoke test sets `ORIDAG_TEST_HIDDEN=1` to keep both launches in the background. It runs a fake workflow on an isolated daemon, edits the Task, and verifies the result through the CLI. It simulates the native dialog.
 
 The adapter tests use stand-in CLIs (`packages/daemon/test/fixtures/`) that speak each harness's real protocol:
 

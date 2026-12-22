@@ -1,13 +1,13 @@
 // Pure helpers for the canvas editor. The editor keeps a plain WorkflowDef-shaped object
 // in memory and sends it to the daemon as `definition`; YAML is only for export/import.
 
-import { API_VERSION, renderTemplate, type ManualTrigger, type ScheduleTrigger, type StepDef as Step, type WorkflowDef as Def, type Diagnostic as Diag } from "@oridag/schema/browser";
+import { API_VERSION, renderTemplate, type ScheduleTrigger, type StepDef as Step, type WorkflowDef as Def, type Diagnostic as Diag } from "@oridag/schema/browser";
 export { STEP_ID_RE as ID_RE } from "@oridag/schema/browser";
 export type { Step, Def, Diag };
 export type Pos = { x: number; y: number };
 
 export function blankWorkflow(): Def {
-  return { apiVersion: API_VERSION, kind: "Workflow", metadata: { name: "Untitled workflow" }, triggers: [{ id: "manual", type: "manual" }], steps: {} };
+  return { apiVersion: API_VERSION, kind: "Workflow", metadata: { name: "Untitled workflow" }, steps: {} };
 }
 
 const isEmpty = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)
@@ -26,8 +26,10 @@ export function clean<T>(v: T): T {
 
 /** The definition as it is sent to the daemon. Blank steps are kept so validation can say what is missing. */
 export function cleanDef(def: Def): Def {
-  const { steps, ...rest } = def;
+  const { steps, variables, ...rest } = def;
   const out = clean(rest) as Def;
+  // An empty variable is a literal value, not an inherited setting.
+  if (variables && Object.keys(variables).length) out.variables = variables;
   out.steps = Object.fromEntries(Object.entries(steps).map(([id, s]) => [id, { ...clean(s), prompt: s.prompt ?? "" }]));
   if (!out.metadata) out.metadata = { name: "" };
   return out;
@@ -56,20 +58,14 @@ export function setDependency(def: Def, source: string, target: string, connecte
   return { ...def, steps: { ...def.steps, [target]: { ...step, dependsOn } } };
 }
 
-export function renameInput(def: Def, from: string, to: string): Def {
-  if (def.triggers?.some(trigger => Object.hasOwn(trigger.inputs ?? {}, to))) return def;
-  const triggers = def.triggers?.map(trigger => {
-    if (!trigger.inputs || !Object.hasOwn(trigger.inputs, from)) return trigger;
-    const renamed = structuredClone(trigger);
-    const inputs = renamed.inputs!;
-    inputs[to] = inputs[from];
-    delete inputs[from];
-    return renamed;
-  });
-  const rewrite = (template: string) => renderTemplate(template, { inputs: { [from]: `\${inputs.${to}}` } });
+export function renameVariable(def: Def, from: string, to: string): Def {
+  if (!def.variables || !Object.hasOwn(def.variables, from) || Object.hasOwn(def.variables, to)) return def;
+  const variables = Object.fromEntries(Object.entries(def.variables).map(([key, value]) => [key === from ? to : key, value]));
+  const replacement = { variables: { [from]: `\${variables.${to}}` } };
+  const rewrite = (template: string) => renderTemplate(template, replacement);
   const steps = Object.fromEntries(Object.entries(def.steps).map(([id, step]) =>
     [id, { ...step, prompt: rewrite(step.prompt) }]));
-  return { ...def, triggers, steps, taskTitle: def.taskTitle && rewrite(def.taskTitle) };
+  return { ...def, variables, steps, taskTitle: def.taskTitle && rewrite(def.taskTitle) };
 }
 
 export function nextStepId(steps: Record<string, Step>, base = "step"): string {
@@ -112,9 +108,6 @@ export function removeStep(def: Def, id: string): Def {
   return { ...def, steps, ...(layout ? { "x-oridag-layout": layout } : {}) };
 }
 
-export function manualTrigger(def: Def): ManualTrigger | undefined {
-  return (def.triggers ?? []).find((t) => t.type === "manual");
-}
 export function schedules(def: Def): ScheduleTrigger[] {
   return (def.triggers ?? []).filter((t) => t.type === "schedule");
 }
@@ -124,10 +117,9 @@ export function diagsAt(diags: Diag[], prefix: (string | number)[], exact = fals
   return diags.filter((d) => prefix.every((p, i) => d.path[i] === p) && (!exact || d.path.length === prefix.length));
 }
 
-/** Where a diagnostic belongs in the editor: a step, the triggers, or the workflow settings. */
-export function diagTarget(d: Diag, def: Def): { kind: "step"; id: string } | { kind: "trigger" } | { kind: "workflow" } {
+/** Where a diagnostic belongs in the editor: a step or the workflow settings. */
+export function diagTarget(d: Diag, def: Def): { kind: "step"; id: string } | { kind: "workflow" } {
   if (d.path[0] === "steps" && typeof d.path[1] === "string" && def.steps[d.path[1]]) return { kind: "step", id: d.path[1] };
-  if (d.path[0] === "triggers") return { kind: "trigger" };
   return { kind: "workflow" };
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseWorkflow, parseDuration, parseWorkflowYaml, resolveStep, stringifyWorkflow, validateInputs, validateWorkflow } from "../src/index.js";
+import { parseWorkflow, parseDuration, parseWorkflowYaml, resolveStep, stringifyWorkflow, validateWorkflow } from "../src/index.js";
 
 const definition = {
   apiVersion: "oridag.dev/v1alpha1",
@@ -54,12 +54,8 @@ steps:
       metadata: { name: "Report", description: 1, annotations: { team: [1] } },
       defaults: { retry: { max: 3, backoff: { factor: NaN, max: null } } },
       triggers: [
-        { id: "manual", type: "manual", inputs: {
-          amount: { type: "number", default: "ten", required: "false" },
-          note: { default: "toolong", maxLength: 3 },
-          flag: { type: "boolean", default: 1, description: false, maxLength: -1 },
-        } },
-        { id: "nightly", type: "schedule", cron: "0 2 * * *", timezone: "UTC", enabled: "false", inputs: { count: Infinity, tag: [] } },
+        { id: "manual", type: "manual", inputs: { topic: { required: true } } },
+        { id: "nightly", type: "schedule", cron: "0 2 * * *", timezone: "UTC", enabled: "false", inputs: { topic: "weekly" } },
       ],
       steps: {
         write: { prompt: "Write", outputs: { file: { file: "artifacts/report", required: "false" } } },
@@ -69,30 +65,17 @@ steps:
     });
     expect(diagnostics.map((issue) => issue.path.join(".")).sort()).toEqual([
       "metadata.description", "metadata.annotations.team", "defaults.retry.backoff.factor", "defaults.retry.backoff.max",
-      "triggers.0.inputs.amount.default", "triggers.0.inputs.amount.required", "triggers.0.inputs.note.default",
-      "triggers.0.inputs.flag.default", "triggers.0.inputs.flag.description", "triggers.0.inputs.flag.maxLength",
-      "triggers.1.enabled", "triggers.1.inputs.count", "triggers.1.inputs.tag",
+      "triggers.0.inputs", "triggers.1.enabled", "triggers.1.inputs",
       "steps.write.outputs.file.required", "steps.read.inputs.source.required",
       "x-oridag-layout.write.x", "x-oridag-layout.write.y", "x-oridag-layout.read",
     ].sort());
   });
 
-  it("does not treat inherited keys as declared bindings or input values", () => {
+  it("does not treat inherited keys as declared bindings", () => {
     const invalid = validateWorkflow({ ...definition, steps: {
       write: { prompt: "Write", outputs: {} },
       read: { prompt: "Read", dependsOn: ["write"], inputs: { source: { from: "write.constructor" } } },
     } });
     expect(invalid.map((issue) => issue.code)).toContain("input_binding");
-    const input = validateInputs({ id: "m", type: "manual", inputs: { constructor: { required: true } } }, {});
-    expect(input.errors).toEqual([{ name: "constructor", message: "required" }]);
-  });
-
-  it("rejects wrong JSON shapes and accepts CLI scalars", () => {
-    const trigger = { id: "m", type: "manual" as const, inputs: { amount: { type: "number" as const }, note: {} } };
-    for (const value of [null, {}, [], NaN, Infinity]) {
-      const result = validateInputs(trigger, { amount: value, note: value });
-      expect(result.errors.map((issue) => issue.name)).toEqual(["amount", "note"]);
-    }
-    expect(validateInputs(trigger, { amount: "2.5", note: "abc" }).values).toEqual({ amount: 2.5, note: "abc" });
   });
 });

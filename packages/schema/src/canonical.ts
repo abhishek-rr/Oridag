@@ -45,10 +45,10 @@ function step(s: StepDef): StepDef {
 }
 
 function trigger(t: TriggerDef): TriggerDef {
-  if (t.type === "manual") return prune({ id: t.id, type: t.type, inputs: t.inputs }) as TriggerDef;
+  if (t.type === "manual") return { id: t.id, type: t.type };
   return prune({
     id: t.id, type: t.type, cron: t.cron, timezone: t.timezone, misfire: t.misfire, overlap: t.overlap,
-    enabled: t.enabled, inputs: t.inputs,
+    enabled: t.enabled,
   }) as TriggerDef;
 }
 
@@ -66,6 +66,7 @@ export function canonicalize(def: WorkflowDef): WorkflowDef {
       annotations: def.metadata.annotations && Object.keys(def.metadata.annotations).length ? def.metadata.annotations : undefined,
     }),
     defaults: def.defaults && Object.keys(def.defaults).length ? settings(def.defaults) : undefined,
+    variables: def.variables && Object.keys(def.variables).length ? def.variables : undefined,
     taskTitle: def.taskTitle,
     triggers: def.triggers && def.triggers.length ? def.triggers.map(trigger) : undefined,
     steps,

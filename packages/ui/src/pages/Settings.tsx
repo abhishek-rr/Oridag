@@ -83,7 +83,7 @@ export function SettingsPage() {
           <div className="field"><label>Steps running at once</label><input className="input" type="number" min={1} max={64} value={form.maxConcurrent} onChange={(e) => setDraft({ ...form, maxConcurrent: Number(e.target.value) })} /></div>
           <div className="field"><label>Per harness</label><input className="input" type="number" min={1} max={64} value={form.perHarness} onChange={(e) => setDraft({ ...form, perHarness: Number(e.target.value) })} /></div>
           <div className="field"><label>Idle timeout</label><input className="input" placeholder={BUILTIN_DEFAULTS.idleTimeout} value={form.defaults?.idleTimeout ?? ""} onChange={(e) => setDefaults({ idleTimeout: e.target.value || undefined })} /></div>
-          <div className="field"><label>Approval wait limit</label><input className="input" placeholder={BUILTIN_DEFAULTS.interventionTimeout} value={form.defaults?.interventionTimeout ?? ""} onChange={(e) => setDefaults({ interventionTimeout: e.target.value || undefined })} /></div>
+          <div className="field"><label>Inbox response time limit</label><input className="input" placeholder={`No limit (live tools: ${BUILTIN_DEFAULTS.interventionTimeout})`} value={form.defaults?.interventionTimeout ?? ""} onChange={(e) => setDefaults({ interventionTimeout: e.target.value || undefined })} /></div>
         </div>
       </div>
 

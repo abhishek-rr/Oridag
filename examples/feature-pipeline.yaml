@@ -8,18 +8,13 @@ defaults:
   harness: claude-code
   workingDirectory: /path/to/your/project   # change me, or use: oridag apply -f <file> --dir <project>
   timeout: 45m
-taskTitle: "Feature: ${inputs.feature}"
-triggers:
-  - id: manual
-    type: manual
-    inputs:
-      feature:
-        description: What should be built?
-        required: true
+taskTitle: "Feature: ${variables.feature}"
+variables:
+  feature: Add a health endpoint
 steps:
   design:
     prompt: |
-      Write a short design for: ${inputs.feature}
+      Write a short design for: ${variables.feature}
       Cover the approach, files to touch, and how to test it. Save it as artifacts/design.md.
     outputs:
       design: { file: artifacts/design.md }

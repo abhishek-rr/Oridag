@@ -1,5 +1,5 @@
 import { parseDuration, MAX_TIMER_MS } from "./duration.js";
-import { API_VERSION, HARNESS_IDS, STEP_ID_RE, MAX_RETRIES, MAX_INPUT_LENGTH, type Diagnostic, type WorkflowDef } from "./types.js";
+import { API_VERSION, HARNESS_IDS, STEP_ID_RE, MAX_RETRIES, MAX_VARIABLE_LENGTH, type Diagnostic, type WorkflowDef } from "./types.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -12,12 +12,11 @@ const SETTINGS_KEYS = [
   "harness", "workingDirectory", "timeout", "idleTimeout", "retry", "concurrency", "trust",
   "interventionTimeout", "onInterventionTimeout", "model",
 ];
-const TOP_KEYS = ["apiVersion", "kind", "metadata", "defaults", "taskTitle", "triggers", "steps", "x-oridag-layout"];
+const TOP_KEYS = ["apiVersion", "kind", "metadata", "defaults", "variables", "taskTitle", "triggers", "steps", "x-oridag-layout"];
 const META_KEYS = ["id", "name", "description", "annotations"];
 const STEP_KEYS = [...SETTINGS_KEYS, "name", "prompt", "dependsOn", "outputs", "inputs", "idempotent"];
-const MANUAL_KEYS = ["id", "type", "inputs"];
-const SCHEDULE_KEYS = ["id", "type", "cron", "timezone", "misfire", "overlap", "enabled", "inputs"];
-const INPUT_SPEC_KEYS = ["type", "required", "default", "description", "maxLength"];
+const MANUAL_KEYS = ["id", "type"];
+const SCHEDULE_KEYS = ["id", "type", "cron", "timezone", "misfire", "overlap", "enabled"];
 
 export function levenshtein(a: string, b: string): number {
   const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -80,6 +79,12 @@ export interface ValidateOptions {
   hasGlobalWorkingDirectory?: boolean;
 }
 
+export const RUN_INPUTS_REMOVED = "Run inputs are no longer supported. Remove trigger inputs and use workflow variables such as ${variables.ticket}.";
+
+export function hasRunInputReference(text: string): boolean {
+  return /\$\{\s*inputs\.[A-Za-z0-9_-]+\s*\}/.test(text);
+}
+
 export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Diagnostic[] {
   const d: Diagnostic[] = [];
   const err = (code: string, message: string, path: FieldPath) => d.push({ severity: "error", code, message, path });
@@ -91,6 +96,10 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
     for (const k of Object.keys(o)) {
       if (k.startsWith("x-")) continue;
       if (!allowed.includes(k)) {
+        if (path[0] === "triggers" && k === "inputs") {
+          err("unknown_field", RUN_INPUTS_REMOVED, [...path, k]);
+          continue;
+        }
         const s = suggest(k, allowed);
         err("unknown_field", `unknown field '${k}'${s ? ` (did you mean '${s}'?)` : ""}`, [...path, k]);
       }
@@ -182,28 +191,23 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
       defaultsTrust = input.defaults.trust;
     }
   }
+  if (input.variables !== undefined) {
+    if (!isObj(input.variables)) err("variables", "variables must be a mapping", ["variables"]);
+    else for (const [name, value] of Object.entries(input.variables)) {
+      const path = ["variables", name];
+      if (!STEP_ID_RE.test(name)) err("variable_name", `invalid variable name '${name}'`, path);
+      if (typeof value === "string") {
+        if (value.length > MAX_VARIABLE_LENGTH) err("variable_length", `variable must be at most ${MAX_VARIABLE_LENGTH} characters`, path);
+      } else if (typeof value !== "boolean" && !Number.isFinite(value)) {
+        err("variable_value", "variable must be text, a finite number or a boolean", path);
+      }
+    }
+  }
   if (input.taskTitle !== undefined && typeof input.taskTitle !== "string") err("task_title", "taskTitle must be a string", ["taskTitle"]);
 
+  if (typeof input.taskTitle === "string" && hasRunInputReference(input.taskTitle)) err("template", RUN_INPUTS_REMOVED, ["taskTitle"]);
+
   // Triggers
-  const checkManualInput = (name: string, spec: unknown, path: FieldPath) => {
-    if (!STEP_ID_RE.test(name)) err("input_name", `invalid input name '${name}'`, path);
-    if (!isObj(spec)) return err("input_spec", "input spec must be a mapping", path);
-    unknownKeys(spec, INPUT_SPEC_KEYS, path);
-    checkBoolean(spec.required, "required", path);
-    if (spec.description !== undefined && typeof spec.description !== "string")
-      err("description", "description must be a string", [...path, "description"]);
-    if (spec.maxLength !== undefined && !inRange(spec.maxLength, 0, Number.MAX_SAFE_INTEGER))
-      err("input_length", "maxLength must be a non-negative integer", [...path, "maxLength"]);
-    const type = spec.type === undefined ? "string" : spec.type;
-    if (type !== "string" && type !== "number" && type !== "boolean")
-      return err("input_type", "input type must be string, number or boolean", [...path, "type"]);
-    if (spec.default === undefined) return;
-    if (typeof spec.default !== type || (type === "number" && !Number.isFinite(spec.default)))
-      return err("input_default", `default must be a ${type}`, [...path, "default"]);
-    const limit = typeof spec.maxLength === "number" ? Math.min(spec.maxLength, MAX_INPUT_LENGTH) : MAX_INPUT_LENGTH;
-    if (typeof spec.default === "string" && spec.default.length > limit)
-      err("input_default", `default must be at most ${limit} characters`, [...path, "default"]);
-  };
   if (input.triggers !== undefined) {
     if (!Array.isArray(input.triggers)) err("triggers", "triggers must be a list", ["triggers"]);
     else {
@@ -216,10 +220,6 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
         else ids.add(t.id);
         if (t.type === "manual") {
           unknownKeys(t, MANUAL_KEYS, p);
-          if (t.inputs !== undefined) {
-            if (!isObj(t.inputs)) err("trigger_inputs", "inputs must be a mapping", [...p, "inputs"]);
-            else for (const [name, spec] of Object.entries(t.inputs)) checkManualInput(name, spec, [...p, "inputs", name]);
-          }
         } else if (t.type === "schedule") {
           unknownKeys(t, SCHEDULE_KEYS, p);
           if (typeof t.cron !== "string") err("cron", "cron is required for schedule triggers", [...p, "cron"]);
@@ -233,13 +233,6 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
           if (t.overlap !== undefined && t.overlap !== "allow" && t.overlap !== "skip_if_running" && t.overlap !== "queue")
             err("overlap", "overlap must be 'allow', 'skip_if_running' or 'queue'", [...p, "overlap"]);
           checkBoolean(t.enabled, "enabled", p);
-          if (t.inputs !== undefined) {
-            if (!isObj(t.inputs)) err("trigger_inputs", "inputs must be a mapping of static values", [...p, "inputs"]);
-            else for (const [name, value] of Object.entries(t.inputs)) {
-              if (!(typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)))
-                err("trigger_inputs", "scheduled input must be a string, number or boolean", [...p, "inputs", name]);
-            }
-          }
         } else if (t.type === "webhook") {
           err("trigger_type", "webhook triggers are not available yet (planned for a later release)", [...p, "type"]);
         } else {
@@ -265,6 +258,7 @@ export function validateWorkflow(input: unknown, opts: ValidateOptions = {}): Di
     checkSettings(s, p);
     if (typeof s.prompt !== "string" || !s.prompt.trim()) err("prompt", "prompt is required", [...p, "prompt"]);
     else if (s.prompt.length > 100_000) err("prompt", "prompt must be at most 100,000 characters", [...p, "prompt"]);
+    else if (hasRunInputReference(s.prompt)) err("template", RUN_INPUTS_REMOVED, [...p, "prompt"]);
     if (s.name !== undefined && typeof s.name !== "string") err("step_name", "name must be a string", [...p, "name"]);
     checkBoolean(s.idempotent, "idempotent", p);
     if (s.dependsOn !== undefined) {

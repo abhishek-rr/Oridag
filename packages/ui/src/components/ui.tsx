@@ -6,11 +6,11 @@ import { Icon } from "../icons";
 const STATUS: Record<string, { label: string; tone: string }> = {
   running: { label: "Running", tone: "blue" }, launching: { label: "Starting", tone: "blue" },
   succeeded: { label: "Succeeded", tone: "green" }, exited_ok: { label: "Succeeded", tone: "green" },
-  failed: { label: "Failed", tone: "red" }, failed_inputs: { label: "Inputs changed", tone: "red" }, exited_error: { label: "Failed", tone: "red" },
-  canceled: { label: "Canceled", tone: "" }, canceling: { label: "Canceling", tone: "" }, blocked: { label: "Blocked", tone: "" },
-  waiting_deps: { label: "Waiting", tone: "" }, ready: { label: "Queued", tone: "" }, paused: { label: "Paused", tone: "amber" },
+  failed: { label: "Failed", tone: "red" }, exited_error: { label: "Failed", tone: "red" },
+  canceled: { label: "Canceled", tone: "" }, canceling: { label: "Canceling", tone: "" }, blocked: { label: "Blocked", tone: "amber" },
+  pending: { label: "Pending", tone: "" }, skipped: { label: "Skipped", tone: "" }, paused: { label: "Paused", tone: "amber" },
   awaiting_intervention: { label: "Needs you", tone: "amber" }, interrupted: { label: "Interrupted", tone: "amber" },
-  retry_wait: { label: "Retrying soon", tone: "amber" }, lost: { label: "Lost", tone: "amber" }, waiting: { label: "Needs you", tone: "amber" },
+  suspended: { label: "Suspended", tone: "amber" }, lost: { label: "Lost", tone: "amber" }, waiting: { label: "Needs you", tone: "amber" },
   open: { label: "Open", tone: "amber" }, resolved: { label: "Resolved", tone: "green" }, expired: { label: "Expired", tone: "red" }, orphaned: { label: "Orphaned", tone: "" },
 };
 export const statusLabel = (s: string) => STATUS[s]?.label ?? s;
@@ -83,10 +83,19 @@ export function Toasts() {
   return <div className="toasts" role="status">{items.map((t) => <div key={t.id} className={`toast ${t.err ? "err" : ""}`}>{t.text}</div>)}</div>;
 }
 
+export async function copyText(text: string, message = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(message);
+  } catch {
+    toast("Copy failed", true);
+  }
+}
+
 export function CopyCommand({ cmd }: { cmd: string }) {
   return (
     <div className="cmd"><Icon name="terminal" size={14} /><span title={cmd}>{cmd}</span>
-      <button className="btn ghost sm icon" title="Copy" onClick={() => { void navigator.clipboard?.writeText(cmd).then(() => toast("Copied"), () => toast("Copy failed", true)); }}><Icon name="copy" size={14} /></button>
+      <button className="btn ghost sm icon" title="Copy" onClick={() => copyText(cmd)}><Icon name="copy" size={14} /></button>
     </div>
   );
 }

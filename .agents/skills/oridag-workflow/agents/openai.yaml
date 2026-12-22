@@ -1,0 +1,4 @@
+interface:
+  display_name: "Oridag Workflow"
+  short_description: "Create and validate Oridag workflows from a description"
+  default_prompt: "Use $oridag-workflow to turn my description into a validated Oridag YAML file."

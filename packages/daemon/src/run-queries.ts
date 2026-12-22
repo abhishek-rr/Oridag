@@ -3,11 +3,11 @@ import { q, type Database } from "./db.js";
 
 export interface RunRow {
   id: string; workflow_id: string; revision_id: string; trigger_id: string; trigger_type: string; request_id: string | null;
-  defaults_json: string | null; inputs_json: string; status: Exclude<RunStatus, "paused">; paused: number; error: string | null; created_at: number; started_at: number | null; ended_at: number | null;
+  defaults_json: string | null; status: Exclude<RunStatus, "paused">; paused: number; error: string | null; created_at: number; started_at: number | null; ended_at: number | null;
 }
 export interface StepRow {
   id: string; run_id: string; step_id: string; status: StepStatus; held: number; attempt_count: number; ready_at: number | null;
-  next_retry_at: number | null; retry_base: number; error: string | null; error_code: string | null; harness: HarnessId; session_ref: string | null;
+  task_checkpoint: string | null; next_retry_at: number | null; retry_base: number; error: string | null; error_code: string | null; harness: HarnessId; session_ref: string | null;
   outputs_json: string | null; started_at: number | null; ended_at: number | null;
 }
 
@@ -27,11 +27,11 @@ export function summarizeRuns(db: Database, rows: RunRow[]): Omit<RunSummary, "w
     counts.set(row.run_id, byStatus);
   }
   const interventions = q.all<{ run_id: string; n: number }>(db,
-    `SELECT run_id, COUNT(*) n FROM interventions WHERE run_id IN (${placeholders}) AND status='open' GROUP BY run_id`, ...ids);
+    `SELECT run_id, COUNT(*) n FROM interventions WHERE run_id IN (${placeholders}) AND status='open' AND kind != 'waiting' GROUP BY run_id`, ...ids);
   const open = new Map(interventions.map(row => [row.run_id, row.n]));
   return rows.map(run => ({
     id: run.id, workflowId: run.workflow_id, revisionId: run.revision_id, triggerId: run.trigger_id, triggerType: run.trigger_type,
-    requestId: run.request_id, inputs: JSON.parse(run.inputs_json), status: run.paused && run.status === "running" ? "paused" : run.status,
+    requestId: run.request_id, status: run.paused && run.status === "running" ? "paused" : run.status,
     paused: !!run.paused, error: run.error, createdAt: run.created_at, startedAt: run.started_at, endedAt: run.ended_at,
     stepCounts: counts.get(run.id) ?? {}, openInterventions: open.get(run.id) ?? 0,
   }));
@@ -69,22 +69,28 @@ export function attemptsByStep(db: Database, runId: string) {
   return byStep;
 }
 
-interface InterventionRow {
-  id: string; run_id: string; step_id: string; attempt_id: string; kind: Intervention["kind"]; status: string;
-  title: string; workflow_name: string; payload_json: string; response_json: string | null;
+export interface InterventionRow {
+  durable: number; step_run_id: string;
+  id: string; run_id: string; attempt_id: string; kind: Intervention["kind"]; status: string;
+  title: string; payload_json: string; response_json: string | null;
   created_at: number; expires_at: number | null; resolved_at: number | null;
 }
 
-export function listInterventions(db: Database, f: { runId?: string; status?: string } = {}): Intervention[] {
+export function listInterventions(db: Database, f: { runId?: string; status?: string; id?: string } = {}): Intervention[] {
   const where: string[] = [];
   const args: unknown[] = [];
+  if (f.id) { where.push("i.id=?"); args.push(f.id); }
   if (f.runId) { where.push("i.run_id=?"); args.push(f.runId); }
   if (f.status) { where.push("i.status=?"); args.push(f.status); }
-  return q.all<InterventionRow>(db, `SELECT i.*, s.step_id, w.name workflow_name FROM interventions i
+  // Never let older open requests fall off the history page.
+  const limit = f.status === "open" || f.runId || f.id ? "" : "LIMIT 500";
+  type Row = InterventionRow & { step_id: string; workflow_name: string; next_retry_at: number | null };
+  return q.all<Row>(db, `SELECT i.*, s.step_id, s.next_retry_at, w.name workflow_name FROM interventions i
     JOIN step_runs s ON s.id=i.step_run_id JOIN runs r ON r.id=i.run_id JOIN workflows w ON w.id=r.workflow_id
-    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY i.created_at DESC LIMIT 500`, ...args).map((i) => ({
+    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY (i.status='open') DESC, (i.kind='waiting'), i.created_at DESC, i.id DESC ${limit}`, ...args).map((i) => ({
     id: i.id, runId: i.run_id, stepId: i.step_id, attemptId: i.attempt_id, kind: i.kind, status: i.status, title: i.title,
-    workflowName: i.workflow_name, payload: JSON.parse(i.payload_json),
+    workflowName: i.workflow_name, payload: { ...JSON.parse(i.payload_json), ...(i.durable ? { durable: true } : {}) },
+    nextCheckAt: i.kind === "waiting" && i.status === "open" ? i.next_retry_at : null,
     response: i.response_json ? JSON.parse(i.response_json) : null,
     createdAt: i.created_at, expiresAt: i.expires_at, resolvedAt: i.resolved_at,
   }));

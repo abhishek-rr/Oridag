@@ -66,11 +66,14 @@ it("saves a large Task exactly once on a fresh connection", async () => {
     const { workflow } = await e.c.post("/v1/workflows", { yaml: wf(e.project, "  a: {prompt: hi}") });
     const { run } = await e.c.post(`/v1/workflows/${workflow.id}/runs`);
     const url = `/v1/runs/${run.id}/task`;
-    let version = run.taskVersion;
+    let updates = 0;
+    e.d.engine.events.on("event", event => { if (event.type === "task.updated" && event.runId === run.id) updates++; });
     for (const size of [16_384, 40_000, 256_000, 1_000_000]) {
       const content = "é".repeat(size);
-      expect(await e.c.put(url, { content, version })).toEqual({ version: version + 1 });
-      expect(await e.c.get(url)).toEqual({ content, version: ++version });
+      expect(await e.c.put(url, { content })).toEqual({ ok: true });
+      expect(await e.c.get(url)).toEqual({ content });
+      expect(updates).toBe(1);
+      updates = 0;
     }
   } finally {
     await e.close();
