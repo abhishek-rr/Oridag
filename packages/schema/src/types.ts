@@ -1,5 +1,9 @@
 export const API_VERSION = "oridag.dev/v1alpha1" as const;
 
+export const STEP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+export const MAX_RETRIES = 20;
+export const MAX_INPUT_LENGTH = 10_000;
+
 export type HarnessId = "claude-code" | "codex" | "kiro" | "fake";
 export const HARNESS_IDS: readonly HarnessId[] = ["claude-code", "codex", "kiro", "fake"];
 

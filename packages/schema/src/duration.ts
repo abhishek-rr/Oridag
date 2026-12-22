@@ -1,9 +1,12 @@
 const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
+// Larger delays overflow Node's timer range and can fire almost immediately.
+export const MAX_TIMER_MS = 2_147_483_647;
+
 /** Parse "90s", "45m", "2h", "1d", "1h30m", "500ms". Returns null when invalid. */
-export function parseDuration(input: string | number | undefined): number | null {
-  if (input === undefined) return null;
-  if (typeof input === "number") return Number.isFinite(input) && input >= 0 ? input : null;
+export function parseDuration(input: unknown): number | null {
+  if (typeof input === "number") return input >= 0 && input <= MAX_TIMER_MS ? Math.round(input) : null;
+  if (typeof input !== "string") return null;
   const s = input.trim();
   if (!s) return null;
   const re = /(\d+(?:\.\d+)?)(ms|s|m|h|d)/gy;
@@ -14,7 +17,7 @@ export function parseDuration(input: string | number | undefined): number | null
     total += parseFloat(m[1]) * UNITS[m[2]];
     consumed = re.lastIndex;
   }
-  if (consumed !== s.length || consumed === 0) return null;
+  if (consumed !== s.length || consumed === 0 || total > MAX_TIMER_MS) return null;
   return Math.round(total);
 }
 

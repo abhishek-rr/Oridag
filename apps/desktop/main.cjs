@@ -7,6 +7,7 @@ const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const { once } = require("node:events");
 const { Readable } = require("node:stream");
 
 // Packaged builds (see scripts/stage.mjs) carry daemon/ and ui/ next to this file. The daemon is unpacked
@@ -17,7 +18,7 @@ const packaged = fs.existsSync(path.join(__dirname, "daemon", "oridagd.mjs"));
 const { pathsFor } = require(packaged ? "./paths.cjs" : "@oridag/daemon/paths");
 const { dataDir, socket } = pathsFor();
 const unpacked = (p) => p.replace(/app\.asar(?=[\\/])/, "app.asar.unpacked");
-const uiDist = process.env.ORIDAG_UI_DIST || (packaged ? path.join(__dirname, "ui") : path.join(__dirname, "node_modules", "@oridag", "ui", "dist"));
+const uiDist = path.resolve(process.env.ORIDAG_UI_DIST || (packaged ? path.join(__dirname, "ui") : path.join(__dirname, "node_modules", "@oridag", "ui", "dist")));
 const daemonMain = packaged ? unpacked(path.join(__dirname, "daemon", "oridagd.mjs")) : path.join(__dirname, "node_modules", "@oridag", "daemon", "dist", "main.js");
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 
@@ -52,15 +53,21 @@ function loginShellPath() {
 async function ensureDaemon() {
   if (await probe()) return true;
   fs.mkdirSync(path.join(dataDir, "logs"), { recursive: true, mode: 0o700 });
-  const log = fs.openSync(path.join(dataDir, "logs", "daemon.log"), "a", 0o600);
   const [major, minor] = process.versions.node.split(".").map(Number);
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
   const shellPath = await loginShellPath();
   const PATH = [...new Set([...(shellPath || "").split(path.delimiter), ...(process.env.PATH || "").split(path.delimiter)].filter(Boolean))].join(path.delimiter);
-  const child = spawn(nodeOk ? process.execPath : "node", [daemonMain, "--data-dir", dataDir], {
-    detached: true, stdio: ["ignore", log, log], env: { ...process.env, PATH, ...(nodeOk ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
-  });
-  child.unref();
+  const log = fs.openSync(path.join(dataDir, "logs", "daemon.log"), "a", 0o600);
+  let child;
+  try {
+    child = spawn(nodeOk ? process.execPath : "node", [daemonMain, "--data-dir", dataDir], {
+      detached: true, stdio: ["ignore", log, log], env: { ...process.env, PATH, ...(nodeOk ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+    });
+    await once(child, "spawn");
+    child.unref();
+  } finally {
+    fs.closeSync(log);
+  }
   for (let i = 0; i < 80; i++) { await new Promise((r) => setTimeout(r, 100)); if (await probe()) return true; }
   return false;
 }
@@ -70,8 +77,12 @@ const openUpstreams = new Set();
 // Once per socket: keep-alive reuses sockets across requests.
 const guarded = new WeakSet();
 function guardSocket(s) { if (guarded.has(s)) return; guarded.add(s); s.on("error", () => {}); }
-function proxy(request) {
+async function proxy(request) {
   const url = new URL(request.url);
+  let body;
+  try { if (request.body) body = Buffer.from(await request.arrayBuffer()); }
+  catch { return new Response("Cannot read request body", { status: 400 }); }
+  if (request.signal.aborted) return new Response(null, { status: 499 });
   return new Promise((resolve) => {
     const headers = {};
     request.headers.forEach((v, k) => { if (!["host", "origin", "referer", "cookie"].includes(k)) headers[k] = v; });
@@ -82,17 +93,24 @@ function proxy(request) {
     });
     openUpstreams.add(up);
     up.on("socket", guardSocket);
-    up.on("close", () => openUpstreams.delete(up));
+    const cancel = () => up.destroy();
+    request.signal.addEventListener("abort", cancel, { once: true });
+    up.on("close", () => {
+      request.signal.removeEventListener("abort", cancel);
+      openUpstreams.delete(up);
+    });
     up.on("error", () => resolve(new Response(JSON.stringify({ error: { code: "unavailable", message: "oridagd is not running" } }), { status: 502, headers: { "content-type": "application/json" } })));
-    if (request.body) request.arrayBuffer().then((b) => { up.end(Buffer.from(b)); });
-    else up.end();
+    up.end(body);
   });
 }
 
 function serveFile(pathname) {
-  let p = path.normalize(path.join(uiDist, decodeURIComponent(pathname)));
-  if (!p.startsWith(path.normalize(uiDist))) return new Response("bad path", { status: 400 });
-  if (!fs.existsSync(p) || fs.statSync(p).isDirectory()) p = path.join(uiDist, "index.html");
+  let p;
+  try { p = path.join(uiDist, decodeURIComponent(pathname)); }
+  catch { return new Response("bad path", { status: 400 }); }
+  if (p.includes("\0") || (p !== uiDist && !p.startsWith(uiDist + path.sep))) return new Response("bad path", { status: 400 });
+  if (!fs.statSync(p, { throwIfNoEntry: false })?.isFile()) p = path.join(uiDist, "index.html");
+  if (!fs.existsSync(p)) return new Response("UI is not built", { status: 404 });
   return new Response(fs.readFileSync(p), { headers: {
     "content-type": MIME[path.extname(p)] || "application/octet-stream",
     "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:",
@@ -143,7 +161,10 @@ app.whenReady().then(async () => {
     return url.pathname.startsWith("/v1/") ? proxy(request) : serveFile(url.pathname);
   });
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
-  const ok = await ensureDaemon();
+  const ok = await ensureDaemon().catch(error => {
+    console.error("Could not start the daemon", error);
+    return false;
+  });
   if (!ok) dialog.showErrorBox("Oridag", `The Oridag daemon did not start. See ${path.join(dataDir, "logs", "daemon.log")}.`);
   await createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow(); });

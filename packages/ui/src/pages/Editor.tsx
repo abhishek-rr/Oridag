@@ -1,16 +1,16 @@
+import { BUILTIN_DEFAULTS, type GlobalDefaults } from "@oridag/schema/browser";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { del, post, put, useResource, type WorkflowView } from "../api";
+import { del, post, put, useResource, type WorkflowView, type SettingsView } from "../api";
 import { Link, navigateNow, setLeaveGuard } from "../router";
 import { Icon } from "../icons";
 import { RunDialog } from "../components/RunDialog";
 import { Modal, toast, toastError } from "../components/ui";
 import { FlowCanvas, positions, START, type Selection } from "../editor/FlowCanvas";
-import { StepPanel, TriggerPanel, WorkflowPanel, type Globals, type HarnessOption } from "../editor/Panels";
+import { StepPanel, TriggerPanel, WorkflowPanel, type HarnessOption } from "../editor/Panels";
 import {
-  ID_RE, blankWorkflow, cleanDef, diagTarget, nextStepId, removeStep, renameStep, schedules, slug, wouldCycle, type Def, type Diag, type Pos,
+  ID_RE, blankWorkflow, cleanDef, diagTarget, nextStepId, removeStep, renameStep, schedules, setDependency, slug, wouldCycle, type Def, type Diag, type Pos,
 } from "../editor/model";
 
-const BUILTIN: Globals = { harness: "claude-code", timeout: "60m", idleTimeout: "30m", interventionTimeout: "24h" };
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl";
 
@@ -31,10 +31,10 @@ function download(name: string, text: string) {
 export function EditorPage({ id }: { id: string }) {
   const isNew = id === "new";
   const { data: wf, reload } = useResource<WorkflowView>(isNew ? null : `/v1/workflows/${id}`, (e) => e.type === "workflow.updated" && e.data.workflowId === id);
-  const { data: settings } = useResource<any>("/v1/settings", (e) => e.type === "settings.updated");
+  const { data: settings } = useResource<SettingsView>("/v1/settings", (e) => e.type === "settings.updated");
   const { data: detected } = useResource<HarnessOption[]>("/v1/harnesses");
-  const globals: Globals = { ...BUILTIN, ...Object.fromEntries(Object.entries(settings?.defaults ?? {}).filter(([, v]) => v)) } as Globals;
-  const harnesses = detected ?? [{ harness: "claude-code", available: true }, { harness: "codex", available: true }, { harness: "kiro", available: true }];
+  const globals: GlobalDefaults = { ...BUILTIN_DEFAULTS, ...settings?.defaults };
+  const harnesses: HarnessOption[] = detected ?? [{ harness: "claude-code", available: true }, { harness: "codex", available: true }, { harness: "kiro", available: true }];
 
   const [def, setDefState] = useState<Def | null>(isNew ? blankWorkflow() : null);
   const defRef = useRef<Def | null>(def);
@@ -53,11 +53,9 @@ export function EditorPage({ id }: { id: string }) {
   // Steps added in this session take their ID from their name until the workflow is saved.
   const autoIds = useRef(new Set<string>());
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
-  const [diags, setDiags] = useState<Diag[]>([]);
-  const [yaml, setYaml] = useState<string | undefined>();
-  const [checked, setChecked] = useState<string | null>(null); // the state the diagnostics belong to
+  const [validation, setValidation] = useState<{ draft: string; diagnostics: Diag[]; yaml?: string }>();
   const [saving, setSaving] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState<WorkflowView | null>(null);
   const [conflict, setConflict] = useState(false);
   const [menu, setMenu] = useState<"more" | "problems" | "keys" | null>(null);
   const [fitSignal, setFitSignal] = useState(0);
@@ -90,35 +88,39 @@ export function EditorPage({ id }: { id: string }) {
   useEffect(() => {
     if (!wf?.definition) return;
     if (!def || (!dirty && wf.revision?.id !== saved?.revision)) {
-      const d = wf.definition as Def;
+      const d = wf.definition;
       setDef(d);
       setSaved({ json: savedJson(d), revision: wf.revision?.id });
       if (!def) setFitSignal((n) => n + 1);
     }
   }, [wf]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Validate as you edit.
+  // A slower response for an old draft must never replace this draft's diagnostics or YAML.
   useEffect(() => {
-    if (!def) return;
-    const t = setTimeout(async () => {
+    if (!current) return;
+    let canceled = false;
+    const timer = window.setTimeout(async () => {
       try {
-        const r = await post<{ diagnostics: Diag[]; yaml?: string }>("/v1/workflows/validate", { definition: cleanDef(def) });
-        setDiags(r.diagnostics);
-        setYaml(r.yaml);
-        setChecked(current);
-      } catch (e) { setDiags([{ severity: "error", code: "unavailable", message: (e as Error).message, path: [] }]); setChecked(null); }
+        const result = await post<{ diagnostics: Diag[]; yaml?: string }>("/v1/workflows/validate", { definition: JSON.parse(current) });
+        if (!canceled) setValidation({ ...result, draft: current });
+      } catch (error) {
+        if (!canceled) setValidation({ draft: current, diagnostics: [
+          { severity: "error", code: "unavailable", message: (error as Error).message, path: [] },
+        ] });
+      }
     }, 200);
-    return () => clearTimeout(t);
-  }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { canceled = true; window.clearTimeout(timer); };
+  }, [current]);
 
+  const checked = validation?.draft === current ? validation : undefined;
   const problems: Diag[] = useMemo(() => {
     const friendly: Record<string, string> = {
       prompt: "Write a prompt for this step", steps: "Add at least one step", metadata_name: "Give the workflow a name",
     };
-    return diags.map((d) => (friendly[d.code] && !/at most/.test(d.message) ? { ...d, message: friendly[d.code] } : d));
-  }, [diags]);
+    return (checked?.diagnostics ?? []).map((d) => (friendly[d.code] && !/at most/.test(d.message) ? { ...d, message: friendly[d.code] } : d));
+  }, [checked]);
   const errors = problems.filter((d) => d.severity === "error");
-  const upToDate = checked === current;
+  const upToDate = !!checked;
   const problemSteps = useMemo(() => new Set(problems.filter((d) => d.path[0] === "steps").map((d) => String(d.path[1]))), [problems]);
   const triggerProblem = problems.some((d) => d.path[0] === "triggers");
 
@@ -172,7 +174,7 @@ export function EditorPage({ id }: { id: string }) {
   };
   const deleteEdge = (eid: string) => {
     const [src, dst] = eid.split("->");
-    update((x) => x.steps[dst] ? { ...x, steps: { ...x.steps, [dst]: { ...x.steps[dst], dependsOn: (x.steps[dst].dependsOn ?? []).filter((q) => q !== src) } } } : x);
+    update(d => setDependency(d, src, dst, false));
     setSelectedEdge(null);
   };
   const connect = (src: string, dst: string) => {
@@ -180,7 +182,7 @@ export function EditorPage({ id }: { id: string }) {
     if (!d) return;
     if ((d.steps[dst].dependsOn ?? []).includes(src)) return;
     if (wouldCycle(d.steps, src, dst)) { toast(`That would make a loop: ${d.steps[src].name || src} already runs after ${d.steps[dst].name || dst}.`, true); return; }
-    update((x) => ({ ...x, steps: { ...x.steps, [dst]: { ...x.steps[dst], dependsOn: [...(x.steps[dst].dependsOn ?? []), src] } } }));
+    update(d => setDependency(d, src, dst, true));
   };
 
   const save = async (force = false) => {
@@ -204,7 +206,7 @@ export function EditorPage({ id }: { id: string }) {
       setConflict(false);
       void reload();
     } catch (e: any) {
-      if (e.status === 422 && Array.isArray(e.details)) { setDiags(e.details); toast("Fix the problems before saving", true); }
+      if (e.status === 422 && Array.isArray(e.details)) { setValidation({ draft: savedJson(d), diagnostics: e.details }); toast("Fix the problems before saving", true); }
       else if (e.status === 409) setConflict(true);
       else toastError(e);
     } finally { setSaving(false); }
@@ -225,7 +227,7 @@ export function EditorPage({ id }: { id: string }) {
     try { await del(`/v1/workflows/${id}`); toast("Deleted"); navigateNow("workflows"); } catch (e) { toastError(e); }
   };
   const exportYaml = () => {
-    const text = yaml ?? wf?.yaml;
+    const text = checked?.yaml;
     if (!text) { toast("Fix the problems first, then export", true); return; }
     download(`${slug(def?.metadata.name ?? "workflow") || "workflow"}.yaml`, text);
   };
@@ -252,7 +254,7 @@ export function EditorPage({ id }: { id: string }) {
 
   if (!def) return <div className="page"><div className="skeleton" style={{ width: 200 }} /></div>;
   const hasSchedules = schedules(def).length > 0;
-  const savedHasSchedules = !!(wf?.definition?.triggers ?? []).some((t: any) => t.type === "schedule");
+  const savedHasSchedules = !!(wf?.definition?.triggers ?? []).some(t => t.type === "schedule");
 
   const scheduleToggle = !hasSchedules ? null : isNew || !wf ? (
     <p className="muted pane-note" style={{ marginTop: 0 }}>Schedules start off. Turn them on after you create the workflow.</p>
@@ -285,8 +287,8 @@ export function EditorPage({ id }: { id: string }) {
         </div>
         <div className="spacer" />
         <div className="pop-anchor">
-          <button className={`pill btnlike ${checked === null ? "" : errors.length ? "red" : problems.length ? "amber" : "green"}`} data-testid="validity" data-uptodate={upToDate ? "1" : "0"} onClick={() => setMenu(menu === "problems" ? null : "problems")} disabled={checked === null || !problems.length}>
-            <span className="d" />{checked === null ? "Checking…" : errors.length ? `${errors.length} to fix` : problems.length ? `${problems.length} warning${problems.length > 1 ? "s" : ""}` : "Ready"}
+          <button className={`pill btnlike ${!upToDate ? "" : errors.length ? "red" : problems.length ? "amber" : "green"}`} data-testid="validity" data-uptodate={upToDate ? "1" : "0"} onClick={() => setMenu(menu === "problems" ? null : "problems")} disabled={!upToDate || !problems.length}>
+            <span className="d" />{!upToDate ? "Checking…" : errors.length ? `${errors.length} to fix` : problems.length ? `${problems.length} warning${problems.length > 1 ? "s" : ""}` : "Ready"}
           </button>
           {menu === "problems" && problems.length > 0 && (
             <div className="popover problems" data-testid="problems">
@@ -304,14 +306,14 @@ export function EditorPage({ id }: { id: string }) {
           <button className="btn ghost icon" title="More" onClick={() => setMenu(menu === "more" ? null : "more")} data-testid="more"><Icon name="more" /></button>
           {menu === "more" && (
             <div className="popover menu" onClick={() => setMenu(null)}>
-              <button onClick={exportYaml} data-testid="export"><Icon name="download" size={14} /> Export as YAML</button>
+              <button onClick={exportYaml} disabled={!checked?.yaml || !!errors.length} data-testid="export"><Icon name="download" size={14} /> Export as YAML</button>
               {!isNew && <button onClick={duplicate}><Icon name="copy" size={14} /> Duplicate</button>}
               <button onClick={() => setMenu("keys")}><Icon name="keyboard" size={14} /> Keyboard shortcuts</button>
               {!isNew && <><div className="sep" /><button className="danger" onClick={remove}><Icon name="trash" size={14} /> Delete workflow</button></>}
             </div>
           )}
         </div>
-        {!isNew && <button className="btn" disabled={dirty || !wf} onClick={() => setRunning(true)} title={dirty ? "Save first" : ""}><Icon name="play" size={13} /> Run</button>}
+        {!isNew && <button className="btn" disabled={dirty || !wf || saved?.revision !== wf.revision?.id} onClick={() => wf && setRunning(wf)} title={dirty ? "Save first" : ""}><Icon name="play" size={13} /> Run</button>}
         <button className="btn primary" disabled={saving || !upToDate || !!errors.length || (!dirty && !isNew)} onClick={() => void save()} data-testid="save"
           title={errors.length ? "Fix the problems first" : ""}>{saving ? "Saving…" : isNew ? "Create" : "Save"}</button>
       </div>
@@ -379,7 +381,7 @@ export function EditorPage({ id }: { id: string }) {
           <p style={{ margin: 0 }}>Someone saved this workflow after you opened it, from the CLI or another window. Keep your version, or discard your edits and load theirs.</p>
         </Modal>
       )}
-      {running && wf && <RunDialog workflow={{ id: wf.id, name: wf.name, definition: wf.definition }} onClose={() => setRunning(false)} />}
+      {running && <RunDialog workflow={running} onClose={() => setRunning(null)} />}
     </div>
   );
 }

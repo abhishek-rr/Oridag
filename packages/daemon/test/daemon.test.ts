@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -280,6 +283,9 @@ describe("interventions", () => {
     const iv = await waitFor(async () => (await e.c.get(`/v1/interventions?status=open`))[0]);
     expect(iv.title).toContain("rm -rf");
     expect((await e.c.get(`/v1/runs/${r.id}`)).steps[0].status).toBe("awaiting_intervention");
+    for (const optionId of ["deny", "unknown"]) {
+      await expect(e.c.post(`/v1/interventions/${iv.id}/respond`, { decision: "allow", optionId })).rejects.toMatchObject({ status: 422 });
+    }
     await e.c.post(`/v1/interventions/${iv.id}/respond`, { decision: "allow" });
     await expect(e.c.post(`/v1/interventions/${iv.id}/respond`, { decision: "allow" })).rejects.toMatchObject({ status: 409 });
     const done = await runTo(e.c, r.id);
@@ -360,31 +366,37 @@ describe("events", () => {
 });
 
 describe("recovery", () => {
-  it("marks running steps interrupted after a crash, and resume retries them", async () => {
-    const w = await create(wf(e.project, "  a:\n    prompt: \"@append partial from a\\n@hang\"\n  b:\n    prompt: \"@sleep 5s\"\n    idempotent: true\n"));
-    const r = await start(w.id);
-    await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps.every((s: any) => s.status === "running"));
-    await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps.every((s: any) => s.attempts[0]?.status === "running"));
-    await new Promise((res) => setTimeout(res, 400));
-    const pids = (e.d.db.prepare("SELECT pid FROM attempts").all() as { pid: number }[]).map((x) => x.pid);
-    // Simulate a crash: drop the daemon without stopping attempts.
-    (e.d.engine as unknown as { stopped: boolean }).stopped = true;
-    e.d.scheduler.stop();
-    await new Promise<void>((res) => { e.d.server.close(() => res()); e.d.server.closeAllConnections(); });
-    e.d.db.close();
-    const { rmSync } = await import("node:fs");
-    rmSync(e.d.paths.socket, { force: true });
-    const { startDaemon: sd } = await import("../src/daemon.js");
-    const { OridagClient } = await import("../src/client.js");
-    e.d = await sd({ dataDir: e.d.paths.dataDir, quiet: true });
-    e.c = new OridagClient(e.d.paths.socket);
+  it("recovers after a real daemon crash and retries interrupted steps", async () => {
+    await e.d.stop();
+    const main = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+    const daemon = spawn(process.execPath, [main, "--data-dir", e.d.paths.dataDir], { stdio: "ignore" });
+    let r;
+    const pids: number[] = [];
+    try {
+      await waitFor(() => e.c.get("/v1/health"));
+      const w = await create(wf(e.project, "  a:\n    prompt: \"@append partial from a\\n@sleep 5s\"\n  b:\n    prompt: \"@sleep 5s\"\n    idempotent: true\n"));
+      r = await start(w.id);
+      const running = await waitFor(async () => {
+        const run = await e.c.get(`/v1/runs/${r.id}`);
+        return run.steps.every((s: any) => s.attempts[0]?.status === "running" && s.sessionRef) ? run : undefined;
+      });
+      pids.push(...running.steps.map((step: any) => Number(step.sessionRef.replace("fake-", ""))));
+      await waitFor(() => readFileSync(e.d.engine.tasks.attemptDir(r.id, running.steps[0].attempts[0].id) + "/TASK.md", "utf8").includes("partial from a"));
+      const second = spawn(process.execPath, [main, "--data-dir", e.d.paths.dataDir, "--socket", join(e.dir, "other.sock")], { stdio: "ignore" });
+      expect((await once(second, "exit"))[0]).toBe(75);
+    } finally {
+      const exit = once(daemon, "exit");
+      if (daemon.kill("SIGKILL")) await exit;
+    }
+    await e.restart();
     expect(e.d.recovered.lost).toBe(2);
     expect(e.d.recovered.killed).toBe(2);
     await waitFor(() => pids.every((p) => { try { process.kill(p, 0); return false; } catch { return true; } }), 8000, "children killed");
     const st = await waitFor(async () => { const x = await e.c.get(`/v1/runs/${r.id}`); return x.steps[0].status === "interrupted" ? x : undefined; });
     expect(st.steps[1].status).toMatch(/ready|running/);
     expect((await e.c.get(`/v1/runs/${r.id}/task`)).content).toMatch(/\[!WARNING\][\s\S]*> partial from a/);
-    // b is idempotent and restarts on its own; a waits for the user.
+    await e.c.post(`/v1/runs/${r.id}/steps/a/retry`);
+    await waitFor(async () => (await e.c.get(`/v1/runs/${r.id}`)).steps[0].attemptCount === 2);
     await e.c.post(`/v1/runs/${r.id}/cancel`);
     await runTo(e.c, r.id);
   });

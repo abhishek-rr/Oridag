@@ -151,3 +151,15 @@ describe("login manager", () => {
     expect(s).toMatchObject({ status: "failed", message: expect.stringContaining("Timed out") });
   });
 });
+
+it("recognizes a code prompt split between chunks without a final newline", async () => {
+  const script = "process.stderr.write('Paste the auth'); setTimeout(() => process.stderr.write('orization code'), 100); setInterval(() => {}, 1000)";
+  const adapter = { login: () => ({ bin: process.execPath, args: ["-e", script], command: "test login", inApp: true }) } as Adapter;
+  const manager = new LoginManager({ test: adapter }, () => {});
+  try {
+    manager.start("test");
+    await waitFor(() => manager.get("test").acceptsCode, 2000, "split code prompt");
+  } finally {
+    await manager.stopAll();
+  }
+});

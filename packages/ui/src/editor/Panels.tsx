@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MAX_RETRIES, resolveStep, type GlobalDefaults as Globals, type InputSpec, type HarnessId, type ScheduleTrigger } from "@oridag/schema/browser";
 import { Icon } from "../icons";
 import { HARNESS_LABEL } from "../components/ui";
 import {
-  CRON_PRESETS, ID_RE, describeCron, diagsAt, localTimezone, manualTrigger, renameStep, schedules, upstreamOf, wouldCycle,
-  type Def, type Diag, type InputSpec, type Step, type Trigger,
+  CRON_PRESETS, ID_RE, describeCron, diagsAt, localTimezone, manualTrigger, renameInput, renameStep, setDependency, schedules, upstreamOf, wouldCycle,
+  type Def, type Diag, type Step,
 } from "./model";
 
 export type Update = (fn: (d: Def) => Def, key?: string) => void;
-export interface Globals { harness: string; workingDirectory?: string; timeout: string; idleTimeout: string; interventionTimeout: string }
-export interface HarnessOption { harness: string; available: boolean }
+export interface HarnessOption { harness: HarnessId; available: boolean }
 
 declare global {
   interface Window { oridagDesktop?: { chooseFolder: (current?: string) => Promise<string | null>; platform?: string; onFullScreen?: (cb: (on: boolean) => void) => void } }
@@ -54,10 +54,10 @@ export function FolderField({ value, onChange, placeholder, inputId }: { value: 
   );
 }
 
-function HarnessSelect({ value, onChange, inherit, options, testid }: { value?: string; onChange: (v: string | undefined) => void; inherit: string; options: HarnessOption[]; testid?: string }) {
+function HarnessSelect({ value, onChange, inherit, options, testid }: { value?: HarnessId; onChange: (v: HarnessId | undefined) => void; inherit: string; options: HarnessOption[]; testid?: string }) {
   const ids = [...new Set([...options.map((o) => o.harness), ...(value ? [value] : [])])];
   return (
-    <select className="select" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} data-testid={testid}>
+    <select className="select" value={value ?? ""} onChange={(e) => onChange(ids.find(id => id === e.target.value))} data-testid={testid}>
       <option value="">{inherit}</option>
       {ids.map((h) => {
         const o = options.find((x) => x.harness === h);
@@ -111,7 +111,8 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
   const harnessInherit = `${HARNESS_LABEL[wfHarness ?? globals.harness] ?? wfHarness ?? globals.harness} (${from(wfHarness ? "workflow" : "settings")})`;
   const wd = def.defaults?.workingDirectory ? { v: def.defaults.workingDirectory, src: "workflow" as const } : globals.workingDirectory ? { v: globals.workingDirectory, src: "settings" as const } : null;
   const inh = (k: "timeout" | "idleTimeout" | "interventionTimeout") => def.defaults?.[k] ? `${def.defaults[k]} · ${from("workflow")}` : `${globals[k]} · ${from("settings")}`;
-  const trust = s.trust ?? def.defaults?.trust ?? "trusted";
+  const effective = resolveStep(def, id, globals);
+  const { trust } = effective;
   const execSummary = [s.harness ? HARNESS_LABEL[s.harness] : null, s.timeout && `timeout ${s.timeout}`, s.retry?.max ? `${s.retry.max} retr${s.retry.max > 1 ? "ies" : "y"}` : null, trust === "ask" ? "asks first" : null].filter(Boolean).join(" · ");
 
   const insert = (text: string) => {
@@ -122,15 +123,6 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
     set({ prompt: cur.slice(0, at) + text + cur.slice(end) }, "prompt");
     requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(at + text.length, at + text.length); });
   };
-  const toggleDep = (d: string, on: boolean) => update((df) => {
-    const st = df.steps[id];
-    const next = on ? [...(st.dependsOn ?? []), d] : (st.dependsOn ?? []).filter((x) => x !== d);
-    // Dropping a dependency can make bound files no longer upstream; drop those bindings too.
-    const tmp = { ...df.steps, [id]: { ...st, dependsOn: next } };
-    const up = upstreamOf(tmp, id);
-    const ins = Object.fromEntries(Object.entries(st.inputs ?? {}).filter(([, b]) => up.has(b.from.split(".")[0])));
-    return { ...df, steps: { ...tmp, [id]: { ...tmp[id], inputs: ins } } };
-  });
   const outputs = Object.entries(s.outputs ?? {});
   const renameOutput = (oldName: string, newName: string) => update((df) => {
     const st = df.steps[id];
@@ -170,7 +162,7 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
               const cyc = !on && wouldCycle(def.steps, o, id);
               return (
                 <label key={o} className={cyc ? "disabled" : ""} title={cyc ? `${def.steps[o].name || o} already runs after this step` : ""}>
-                  <input type="checkbox" checked={on} disabled={cyc} onChange={(e) => toggleDep(o, e.target.checked)} />
+                  <input type="checkbox" checked={on} disabled={cyc} onChange={(e) => update(d => setDependency(d, o, id, e.target.checked))} />
                   {def.steps[o].name || o}
                 </label>
               );
@@ -223,10 +215,10 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
       <Section title="Agent and limits" summary={execSummary || "Inherited"} defaultOpen={false} testid="exec">
         <div className="grid-2">
           <Field label="Agent" errors={at("harness")}>
-            <HarnessSelect value={s.harness} onChange={(v) => set({ harness: v as Step["harness"] }, "harness")} inherit={harnessInherit} options={harnesses} testid="step-harness" />
+            <HarnessSelect value={s.harness} onChange={(v) => set({ harness: v }, "harness")} inherit={harnessInherit} options={harnesses} testid="step-harness" />
           </Field>
           <Field label="Model" errors={at("model")}>
-            <input className="input" value={s.model ?? ""} placeholder="Agent default" onChange={(e) => set({ model: e.target.value || undefined }, "model")} />
+            <input className="input" value={s.model ?? ""} placeholder={def.defaults?.model ?? "Agent default"} onChange={(e) => set({ model: e.target.value || undefined }, "model")} />
           </Field>
         </div>
         <Field label="Project folder" errors={at("workingDirectory")} hint={wd ? `Leave empty to use ${wd.v} (${from(wd.src)}).` : "Optional. Leave empty and the step works in a fresh folder for each run."}>
@@ -242,20 +234,25 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
           <Field label="Time limit" errors={at("timeout")}><DurationInput value={s.timeout} onChange={(v) => set({ timeout: v }, "timeout")} placeholder={inh("timeout")} /></Field>
           <Field label="Stop if silent for" errors={at("idleTimeout")}><DurationInput value={s.idleTimeout} onChange={(v) => set({ idleTimeout: v }, "idle")} placeholder={inh("idleTimeout")} /></Field>
           <Field label="Retries" errors={at("retry")}>
-            <input className="input" type="number" min={0} max={10} value={s.retry?.max ?? ""} placeholder="0"
-              onChange={(e) => { const n = e.target.value === "" ? undefined : Math.max(0, Math.min(10, Math.floor(+e.target.value))); set({ retry: n ? { ...s.retry, max: n } : undefined }, "retry"); }} />
+            <input className="input" type="number" min={0} max={MAX_RETRIES} value={s.retry?.max ?? ""} placeholder={String(effective.retry.max)}
+              onChange={(e) => set({ retry: e.target.value === "" ? undefined : { ...s.retry, max: Number(e.target.value) } }, "retry")} />
           </Field>
           <Field label="First retry after" errors={at("retry", "backoff")}>
-            <DurationInput value={s.retry?.backoff?.initial} placeholder="30s" onChange={(v) => s.retry?.max && set({ retry: { ...s.retry, backoff: { ...s.retry.backoff, initial: v } } }, "backoff")} />
+            <DurationInput value={s.retry?.backoff?.initial} placeholder={(!s.retry && def.defaults?.retry?.backoff?.initial) || "30s"}
+              onChange={(v) => {
+                const policy = s.retry ?? def.defaults?.retry;
+                if (policy) set({ retry: { ...policy, backoff: { ...policy.backoff, initial: v } } }, "backoff");
+              }} />
           </Field>
           <Field label="Approval wait limit" errors={at("interventionTimeout")}><DurationInput value={s.interventionTimeout} onChange={(v) => set({ interventionTimeout: v }, "itimeout")} placeholder={inh("interventionTimeout")} /></Field>
           <Field label="If nobody answers">
             <select className="select" value={s.onInterventionTimeout ?? ""} onChange={(e) => set({ onInterventionTimeout: (e.target.value || undefined) as Step["onInterventionTimeout"] }, "onit")}>
-              <option value="">Fail the step</option><option value="cancel">Cancel the run</option>
+              <option value="">{def.defaults?.onInterventionTimeout === "cancel" ? "Cancel the attempt" : "Fail the step"} (inherited)</option>
+              <option value="fail">Fail the step</option><option value="cancel">Cancel the attempt</option>
             </select>
           </Field>
           <Field label="Parallel runs of this step" errors={at("concurrency")}>
-            <input className="input" type="number" min={1} value={s.concurrency ?? ""} placeholder="No limit"
+            <input className="input" type="number" min={1} value={s.concurrency ?? ""} placeholder={String(effective.concurrency)}
               onChange={(e) => set({ concurrency: e.target.value === "" ? undefined : Math.max(1, Math.floor(+e.target.value)) }, "conc")} />
           </Field>
         </div>
@@ -280,28 +277,18 @@ export function StepPanel({ id, def, update, diags, globals, harnesses, onDelete
 export function TriggerPanel({ def, update, diags, scheduleToggle }: { def: Def; update: Update; diags: Diag[]; scheduleToggle?: ReactNode }) {
   const manual = manualTrigger(def);
   const mIndex = (def.triggers ?? []).findIndex((t) => t.type === "manual");
-  const specs = Object.entries(manual?.inputs ?? {}) as [string, InputSpec][];
+  const specs = Object.entries(manual?.inputs ?? {});
   const sched = schedules(def);
-  const tzs = useMemo(() => { try { return (Intl as any).supportedValuesOf("timeZone") as string[]; } catch { return []; } }, []);
+  const tzs = useMemo(() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return []; } }, []);
 
   const setInputs = (inputs: Record<string, InputSpec>, key?: string) => update((d) => {
     const triggers = [...(d.triggers ?? [])];
     const i = triggers.findIndex((t) => t.type === "manual");
-    if (i >= 0) triggers[i] = { ...triggers[i], inputs };
+    if (i >= 0 && manual) triggers[i] = { ...manual, inputs };
     else triggers.unshift({ id: uniqueTriggerId(d, "manual"), type: "manual", inputs });
     return { ...d, triggers };
   }, key);
-  const renameInput = (from: string, to: string) => update((d) => {
-    const triggers = (d.triggers ?? []).map((t) => {
-      if (t.type === "manual") return { ...t, inputs: Object.fromEntries(Object.entries(t.inputs ?? {}).map(([k, v]) => [k === from ? to : k, v])) };
-      if (t.inputs && from in t.inputs) return { ...t, inputs: Object.fromEntries(Object.entries(t.inputs).map(([k, v]) => [k === from ? to : k, v])) };
-      return t;
-    });
-    const re = new RegExp(`\\$\\{\\s*inputs\\.${from.replace(/[-]/g, "\\-")}\\s*\\}`, "g");
-    const steps = Object.fromEntries(Object.entries(d.steps).map(([k, s]) => [k, { ...s, prompt: (s.prompt ?? "").replace(re, `\${inputs.${to}}`) }]));
-    return { ...d, triggers, steps };
-  });
-  const setSchedule = (tid: string, patch: Partial<Trigger>, key: string) => update((d) => ({ ...d, triggers: (d.triggers ?? []).map((t) => (t.id === tid ? { ...t, ...patch } : t)) }), `${tid}.${key}`);
+  const setSchedule = (tid: string, patch: Partial<Omit<ScheduleTrigger, "id" | "type">>, key: string) => update((d) => ({ ...d, triggers: (d.triggers ?? []).map((t) => (t.type === "schedule" && t.id === tid ? { ...t, ...patch } : t)) }), `${tid}.${key}`);
   const tIndex = (tid: string) => (def.triggers ?? []).findIndex((t) => t.id === tid);
 
   return (
@@ -311,7 +298,7 @@ export function TriggerPanel({ def, update, diags, scheduleToggle }: { def: Def;
         {specs.map(([name, spec]) => (
           <div key={name} className="input-card">
             <div className="grid-2">
-              <Field label="Name"><CommitInput value={name} testid={`input-name-${name}`} validate={(v) => !ID_RE.test(v) ? "Letters, digits, - or _" : specs.some(([k]) => k === v) ? "Already used" : null} onCommit={(v) => renameInput(name, v)} /></Field>
+              <Field label="Name"><CommitInput value={name} testid={`input-name-${name}`} validate={(v) => !ID_RE.test(v) ? "Letters, digits, - or _" : def.triggers?.some(t => Object.hasOwn(t.inputs ?? {}, v)) ? "Already used" : null} onCommit={(v) => update(d => renameInput(d, name, v))} /></Field>
               <Field label="Type">
                 <select className="select" value={spec.type ?? "string"} onChange={(e) => setInputs({ ...manual!.inputs, [name]: { ...spec, type: e.target.value === "string" ? undefined : e.target.value as InputSpec["type"], default: undefined } }, `in.${name}.type`)}>
                   <option value="string">Text</option><option value="number">Number</option><option value="boolean">Yes / no</option>
@@ -358,7 +345,7 @@ export function TriggerPanel({ def, update, diags, scheduleToggle }: { def: Def;
                   </select>
                 </Field>
                 <Field label="If the last run is still going">
-                  <select className="select" value={t.overlap ?? "skip_if_running"} onChange={(e) => setSchedule(t.id, { overlap: e.target.value as Trigger["overlap"] }, "overlap")}>
+                  <select className="select" value={t.overlap ?? "skip_if_running"} onChange={(e) => setSchedule(t.id, { overlap: e.target.value as ScheduleTrigger["overlap"] }, "overlap")}>
                     <option value="skip_if_running">Skip</option><option value="queue">Wait, then run</option><option value="allow">Run anyway</option>
                   </select>
                 </Field>
@@ -416,7 +403,7 @@ export function WorkflowPanel({ def, update, diags, globals, harnesses }: { def:
       </Section>
       <Section title="Defaults for every step" summary={[def.defaults?.harness && HARNESS_LABEL[def.defaults.harness], def.defaults?.timeout].filter(Boolean).join(" · ") || "From Settings"}>
         <Field label="Agent" errors={at("defaults", "harness")}>
-          <HarnessSelect value={def.defaults?.harness} onChange={(v) => setDefaults({ harness: v as any }, "harness")} inherit={`${HARNESS_LABEL[globals.harness] ?? globals.harness} (from Settings)`} options={harnesses} testid="wf-harness" />
+          <HarnessSelect value={def.defaults?.harness} onChange={(v) => setDefaults({ harness: v }, "harness")} inherit={`${HARNESS_LABEL[globals.harness] ?? globals.harness} (from Settings)`} options={harnesses} testid="wf-harness" />
         </Field>
         <Field label="Permissions" errors={at("defaults", "trust")}>
           <div className="seg">

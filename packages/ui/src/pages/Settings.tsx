@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { post, put, useResource } from "../api";
+import { useState } from "react";
+import { BUILTIN_DEFAULTS, HARNESS_IDS } from "@oridag/schema/browser";
+import { post, put, useResource, type SettingsView, type HealthView, type ScheduleView } from "../api";
 import { Icon } from "../icons";
 import { HARNESS_LABEL, Skeleton, toast, toastError } from "../components/ui";
 import { SignInNotice, signedOut, useHarnesses, type Detection } from "../components/SignIn";
@@ -12,21 +13,38 @@ function SignInStatus({ h }: { h: Detection }) {
 }
 
 export function SettingsPage() {
-  const { data: s, reload } = useResource<any>("/v1/settings", (e) => e.type === "settings.updated");
+  const { data: s, setData } = useResource<SettingsView>("/v1/settings", (e) => e.type === "settings.updated");
   const { data: harnesses, reload: redetect, loading: detecting } = useHarnesses();
-  const { data: health, reload: reHealth } = useResource<any>("/v1/health", (e) => e.type === "daemon.updated");
-  const { data: schedules } = useResource<any[]>("/v1/schedules", (e) => e.type.startsWith("workflow."));
-  const [form, setForm] = useState<any>(null);
-  useEffect(() => { if (s && !form) setForm(structuredClone(s)); }, [s, form]);
+  const { data: health, reload: reHealth } = useResource<HealthView>("/v1/health", (e) => e.type === "daemon.updated");
+  const { data: schedules } = useResource<ScheduleView[]>("/v1/schedules", (e) => e.type.startsWith("workflow."));
+  const [draft, setDraft] = useState<SettingsView | null>(null);
+  const form = draft ?? s;
   if (!form) return <div className="page narrow"><Skeleton /></div>;
-  const set = (path: string[], v: unknown) => setForm((f: any) => { const n = structuredClone(f); let o = n; for (const k of path.slice(0, -1)) o = o[k] ??= {}; if (v === "" || v === undefined) delete o[path[path.length - 1]]; else o[path[path.length - 1]] = v; return n; });
-  const save = async () => { try { const r = await put("/v1/settings", form); setForm(r); toast("Settings saved"); void reload(); void redetect(); } catch (e) { toastError(e); } };
+  const setDefaults = (patch: SettingsView["defaults"]) =>
+    setDraft({ ...form, defaults: { ...form.defaults, ...patch } });
+  const save = async () => {
+    try {
+      const saved = await put<SettingsView>("/v1/settings", form);
+      setData(saved);
+      setDraft(null);
+      toast("Settings saved");
+    } catch (error) {
+      toastError(error);
+    }
+  };
   return (
     <div className="page narrow">
       <div className="page-head"><h1>Settings</h1><div className="spacer" /><button className="btn primary" onClick={save} data-testid="save-settings">Save</button></div>
       {health?.safeMode && (
-        <div className="banner amber"><Icon name="alert" /><div className="grow"><strong>Safe mode.</strong> Oridag restarted several times in a row, so it is not starting steps or schedules. Check the daemon log, then resume.</div>
-          <button className="btn sm" onClick={async () => { await post("/v1/safe-mode/exit"); void reHealth(); toast("Resumed normal operation"); }}>Resume</button></div>
+        <div className="banner amber"><Icon name="alert" />
+          <div className="grow"><strong>Safe mode.</strong> {health.restartRequired
+            ? "Oridag could not save run state. Check the daemon log and available disk space, then restart the daemon."
+            : "New steps and schedules are paused. Check the daemon log before resuming."}</div>
+          {!health.restartRequired && <button className="btn sm" onClick={async () => {
+            try { await post("/v1/safe-mode/exit"); void reHealth(); toast("Resumed normal operation"); }
+            catch (error) { toastError(error); }
+          }}>Resume</button>}
+        </div>
       )}
 
       <div className="section-title">Harnesses</div>
@@ -53,19 +71,19 @@ export function SettingsPage() {
       <div className="card" style={{ padding: "18px 18px 4px" }}>
         <div className="field">
           <label>Default project folder</label>
-          <input className="input mono" placeholder="None: each run gets a fresh folder" value={form.defaults?.workingDirectory ?? ""} onChange={(e) => set(["defaults", "workingDirectory"], e.target.value)} />
+          <input className="input mono" placeholder="None: each run gets a fresh folder" value={form.defaults?.workingDirectory ?? ""} onChange={(e) => setDefaults({ workingDirectory: e.target.value || undefined })} />
           <span className="hint">Optional. Used by workflows and steps that don't set their own folder; without one, each run gets a fresh folder of its own. Must be a project folder, not your home folder.</span>
         </div>
         <div className="grid-2">
           <div className="field"><label>Default harness</label>
-            <select className="select" value={form.defaults?.harness ?? "claude-code"} onChange={(e) => set(["defaults", "harness"], e.target.value)}>
-              {["claude-code", "codex", "kiro"].map((h) => <option key={h} value={h}>{HARNESS_LABEL[h]}</option>)}
+            <select className="select" value={form.defaults.harness ?? BUILTIN_DEFAULTS.harness} onChange={(e) => setDefaults({ harness: HARNESS_IDS.find(id => id === e.target.value) })}>
+              {HARNESS_IDS.filter(id => id !== "fake" || form.defaults.harness === id).map((h) => <option key={h} value={h}>{HARNESS_LABEL[h]}</option>)}
             </select></div>
-          <div className="field"><label>Step timeout</label><input className="input" placeholder="60m" value={form.defaults?.timeout ?? ""} onChange={(e) => set(["defaults", "timeout"], e.target.value)} /></div>
-          <div className="field"><label>Steps running at once</label><input className="input" type="number" min={1} max={64} value={form.maxConcurrent} onChange={(e) => set(["maxConcurrent"], Number(e.target.value))} /></div>
-          <div className="field"><label>Per harness</label><input className="input" type="number" min={1} max={64} value={form.perHarness} onChange={(e) => set(["perHarness"], Number(e.target.value))} /></div>
-          <div className="field"><label>Idle timeout</label><input className="input" placeholder="30m" value={form.defaults?.idleTimeout ?? ""} onChange={(e) => set(["defaults", "idleTimeout"], e.target.value)} /></div>
-          <div className="field"><label>Approval wait limit</label><input className="input" placeholder="24h" value={form.defaults?.interventionTimeout ?? ""} onChange={(e) => set(["defaults", "interventionTimeout"], e.target.value)} /></div>
+          <div className="field"><label>Step timeout</label><input className="input" placeholder={BUILTIN_DEFAULTS.timeout} value={form.defaults?.timeout ?? ""} onChange={(e) => setDefaults({ timeout: e.target.value || undefined })} /></div>
+          <div className="field"><label>Steps running at once</label><input className="input" type="number" min={1} max={64} value={form.maxConcurrent} onChange={(e) => setDraft({ ...form, maxConcurrent: Number(e.target.value) })} /></div>
+          <div className="field"><label>Per harness</label><input className="input" type="number" min={1} max={64} value={form.perHarness} onChange={(e) => setDraft({ ...form, perHarness: Number(e.target.value) })} /></div>
+          <div className="field"><label>Idle timeout</label><input className="input" placeholder={BUILTIN_DEFAULTS.idleTimeout} value={form.defaults?.idleTimeout ?? ""} onChange={(e) => setDefaults({ idleTimeout: e.target.value || undefined })} /></div>
+          <div className="field"><label>Approval wait limit</label><input className="input" placeholder={BUILTIN_DEFAULTS.interventionTimeout} value={form.defaults?.interventionTimeout ?? ""} onChange={(e) => setDefaults({ interventionTimeout: e.target.value || undefined })} /></div>
         </div>
       </div>
 
@@ -74,7 +92,7 @@ export function SettingsPage() {
         <div className="grid-2">
           {(["claude-code", "codex", "kiro", "codex-acp"] as const).map((h) => (
             <div className="field" key={h}><label>{h === "codex-acp" ? "codex-acp" : HARNESS_LABEL[h]}</label>
-              <input className="input mono" placeholder={h === "claude-code" ? "claude" : h === "kiro" ? "kiro-cli" : h} value={form.harnessPaths?.[h] ?? ""} onChange={(e) => set(["harnessPaths", h], e.target.value)} /></div>
+              <input className="input mono" placeholder={h === "claude-code" ? "claude" : h === "kiro" ? "kiro-cli" : h} value={form.harnessPaths?.[h] ?? ""} onChange={(e) => setDraft({ ...form, harnessPaths: { ...form.harnessPaths, [h]: e.target.value || undefined } })} /></div>
           ))}
         </div>
       </div>

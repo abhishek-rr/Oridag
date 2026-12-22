@@ -1,4 +1,6 @@
-import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { claimDirectory, OWNERSHIP_FILE } from "./ownership.js";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmdirSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -37,8 +39,8 @@ export type LegacyMove =
   | { status: "moved"; from: string; to: string }
   /** A daemon is still running from the old location; left in place until it stops. */
   | { status: "running"; from: string; pid: number }
-  /** Both locations hold a database; neither was touched. */
-  | { status: "conflict"; from: string; to: string };
+  /** Both locations hold a database or a daemon owns one of the directories. */
+  | { status: "conflict"; from: string; to: string; sourceBusy?: boolean };
 
 let lastMove: LegacyMove = { status: "none" };
 /** What the last defaultDataDir() call found at the old location, so callers can tell the user. */
@@ -52,7 +54,11 @@ export function lastLegacyMove(): LegacyMove { return lastMove; }
 export function defaultDataDir(): string {
   if (process.env.ORIDAG_HOME) return process.env.ORIDAG_HOME;
   lastMove = moveLegacyDataDir();
-  return lastMove.status === "running" ? lastMove.from : homeDataDir();
+  if (lastMove.status === "running") return lastMove.from;
+  // A legacy owner may have acquired the lock but not yet written its PID.
+  // Avoid initializing a second, empty database while that startup is in progress.
+  if (lastMove.status === "conflict" && lastMove.sourceBusy) return lastMove.from;
+  return homeDataDir();
 }
 
 /** True if dir is the old default location and ORIDAG_HOME doesn't point there. */
@@ -79,20 +85,27 @@ function isDir(p: string): boolean {
 function move(from: string, to: string) {
   try { renameSync(from, to); } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
-    cpSync(from, to, { recursive: true, preserveTimestamps: true });
+    // Publish only complete copies across filesystems.
+    const temporary = `${to}.moving-${randomUUID()}`;
+    cpSync(from, temporary, { recursive: true, preserveTimestamps: true });
+    renameSync(temporary, to);
     rmSync(from, { recursive: true, force: true });
   }
 }
 
 /** Move everything in from into to, which exists already. A file present on both sides keeps both, the old one renamed. */
-function merge(from: string, to: string) {
-  for (const name of readdirSync(from)) {
+function merge(from: string, to: string, top = false) {
+  const names = readdirSync(from);
+  // Move the database last so the destination never appears ready without its files.
+  if (top) names.sort((a, b) => Number(a === "oridag.db") - Number(b === "oridag.db"));
+  for (const name of names) {
+    if (top && name === OWNERSHIP_FILE) continue;
     const src = join(from, name), dst = join(to, name);
     if (!existsSync(dst)) move(src, dst);
     else if (isDir(src) && isDir(dst)) merge(src, dst);
     else move(src, `${dst}.before-move`);
   }
-  rmSync(from, { recursive: true, force: true });
+  if (!top) rmSync(from, { recursive: true, force: true });
 }
 
 /**
@@ -105,13 +118,32 @@ export function moveLegacyDataDir(from = legacyDataDir(), to = homeDataDir()): L
   if (from === to || !isDir(from) || readdirSync(from).length === 0) return { status: "none" };
   const pid = runningDaemon(from);
   if (pid) return { status: "running", from, pid };
-  if (existsSync(join(to, "oridag.db"))) return { status: "conflict", from, to };
-  // Leftovers of the stopped daemon. A socket file can't be copied across volumes.
-  for (const f of ["oridagd.sock", "oridagd.lock"]) rmSync(join(from, f), { force: true });
-  // The marker travels with the data, so a crash mid-move can't leave paths unrewritten.
-  writeFileSync(join(from, MOVED_FROM_FILE), from);
-  if (existsSync(to)) merge(from, to); else move(from, to);
-  return { status: "moved", from, to };
+  const marker = join(to, MOVED_FROM_FILE);
+  const separateDatabase = () => existsSync(join(to, "oridag.db")) &&
+    (existsSync(join(from, "oridag.db")) || !existsSync(marker) || readFileSync(marker, "utf8") !== from);
+  if (separateDatabase()) return { status: "conflict", from, to };
+  mkdirSync(to, { recursive: true, mode: 0o700 });
+  const destination = claimDirectory(to, 2000);
+  if (!destination) return { status: "conflict", from, to };
+  try {
+    // Another client may have finished migration while we waited.
+    if (!isDir(from)) return { status: "none" };
+    if (separateDatabase()) return { status: "conflict", from, to };
+    const source = claimDirectory(from);
+    if (!source) return { status: "conflict", from, to, sourceBusy: true };
+    try {
+      for (const f of ["oridagd.sock", "oridagd.lock"]) rmSync(join(from, f), { force: true });
+      writeFileSync(marker, from);
+      merge(from, to, true);
+    } finally {
+      source.close();
+    }
+    rmSync(join(from, OWNERSHIP_FILE), { force: true });
+    rmdirSync(from);
+    return { status: "moved", from, to };
+  } finally {
+    destination.close();
+  }
 }
 
 export function pathsFor(dataDir = defaultDataDir()): Paths {

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { q, type Database } from "./db.js";
+import { afterCommit, q, type Database } from "./db.js";
 
 export interface OridagEvent {
   seq: number;
@@ -24,7 +24,7 @@ export class EventLog extends EventEmitter {
     const r = q.run(this.db, "INSERT INTO events(type, run_id, data_json, ts) VALUES (?,?,?,?)", type, runId ?? null, JSON.stringify(data), ts);
     const ev: OridagEvent = { seq: Number(r.lastInsertRowid), type, runId, data, ts };
     if (++this.sinceTrim > 500) this.trim();
-    this.emit("event", ev);
+    afterCommit(this.db, () => this.emit("event", ev));
     return ev;
   }
 

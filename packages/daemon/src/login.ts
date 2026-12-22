@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { homedir } from "node:os";
 import type { Adapter } from "./adapters/index.js";
 import { spawnHarness, type Spawned } from "./adapters/proc.js";
@@ -23,14 +24,13 @@ export interface LoginState {
   endedAt?: number;
 }
 
-const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)/g;
 const URL_RE = /https?:\/\/[^\s"'<>()]+/g;
 const LOCAL = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i;
 const CODE_PROMPT = /paste (the )?(authorization )?code|enter (the )?(authorization )?code/i;
 
 /** The first sign-in URL in a line of output, skipping the CLI's own localhost callback. */
 export function pickLoginUrl(line: string): string | undefined {
-  for (const m of line.replace(ANSI, "").matchAll(URL_RE)) {
+  for (const m of stripVTControlCharacters(line).matchAll(URL_RE)) {
     try { if (!LOCAL.test(new URL(m[0]).hostname)) return m[0].replace(/[.,;:]+$/, ""); } catch { /* not a URL */ }
   }
   return undefined;
@@ -61,24 +61,30 @@ export class LoginManager {
     if (!cmd.inApp) throw new ApiError(409, "login_needs_terminal", `Run \`${cmd.command}\` in a terminal to sign in to ${a.label}.`, { command: cmd.command });
 
     const s: Session = { state: { harness, status: "running", command: cmd.command, startedAt: Date.now() } };
-    this.sessions.set(harness, s);
     const tail: string[] = [];
     const onLine = (raw: string) => {
-      const l = raw.replace(ANSI, "").trim();
+      const l = stripVTControlCharacters(raw).trim();
       if (!l) return;
       const url = pickLoginUrl(l);
       if (url && !s.state.url) { s.state.url = url; this.changed(s); }
       else if (!url) { tail.push(l); if (tail.length > 5) tail.shift(); }
     };
     s.proc = spawnHarness({ bin: cmd.bin, args: cmd.args, cwd: homedir(), env: cmd.env ?? {}, onStdoutLine: onLine, onStderrLine: onLine });
-    // A code prompt ends without a newline, so look at the raw stream for it.
-    const watch = (b: Buffer) => { if (!s.state.acceptsCode && CODE_PROMPT.test(b.toString("utf8"))) { s.state.acceptsCode = true; this.changed(s); } };
-    s.proc.child.stdout?.on("data", watch);
-    s.proc.child.stderr?.on("data", watch);
+    this.sessions.set(harness, s);
+    // A prompt can span chunks and has no final newline. Never mix output streams.
+    for (const stream of [s.proc.child.stdout, s.proc.child.stderr]) {
+      let suffix = "";
+      stream?.on("data", (chunk: Buffer) => {
+        if (s.state.acceptsCode) return;
+        const text = stripVTControlCharacters(suffix + chunk.toString("utf8"));
+        suffix = text.slice(-128);
+        if (CODE_PROMPT.test(text)) { s.state.acceptsCode = true; this.changed(s); }
+      });
+    }
     s.timer = setTimeout(() => { s.state.message = "Timed out waiting for the sign-in to finish."; s.canceled = true; void s.proc?.kill(); }, this.timeoutMs);
-    void s.proc.exited.then(({ code }) => {
+    void s.proc.exited.then(({ code, error }) => {
       clearTimeout(s.timer);
-      const ok = code === 0 && !s.canceled;
+      const ok = code === 0 && !s.canceled && !error;
       s.state.status = ok ? "succeeded" : s.canceled && !s.state.message ? "canceled" : "failed";
       if (!ok && s.state.status === "failed" && !s.state.message) {
         const last = [...tail].reverse().find((l) => !CODE_PROMPT.test(l) && !/^opening browser/i.test(l));

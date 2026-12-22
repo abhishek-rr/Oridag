@@ -32,6 +32,5 @@ jobs:
       - name: UI end-to-end
         if: runner.os == 'Linux'
         run: |
-          npm install -g playwright@1
-          npx playwright install --with-deps chromium
-          NODE_PATH="$(npm root -g)" pnpm test:e2e
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e

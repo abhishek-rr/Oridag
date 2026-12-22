@@ -42,39 +42,65 @@ export class Scheduler {
     }
   }
 
-  private checkOne(workflowId: string, enabled: boolean, t: ScheduleTrigger, now: number) {
-    const db = this.engine.db;
-    const row = q.get<{ last_fire_at: number }>(db, "SELECT last_fire_at FROM schedule_state WHERE workflow_id=? AND trigger_id=?", workflowId, t.id);
-    const setLast = (ts: number) => q.run(db, "INSERT INTO schedule_state(workflow_id,trigger_id,last_fire_at) VALUES (?,?,?) ON CONFLICT DO UPDATE SET last_fire_at=excluded.last_fire_at", workflowId, t.id, ts);
-    if (!row) { setLast(now); return; }
-    if (!enabled) { setLast(now); return; }
-    const cron = new Cron(t.cron, { timezone: t.timezone, paused: true });
-    const first = cron.nextRun(new Date(row.last_fire_at));
-    if (!first || first.getTime() > now) return;
-    // Find the latest due time and whether we missed any.
-    let latest = first.getTime();
-    let count = 1;
-    for (let i = 0; i < 10_000; i++) {
-      const n = cron.nextRun(new Date(latest));
-      if (!n || n.getTime() > now) break;
-      latest = n.getTime();
-      count++;
-    }
-    const late = now - latest > GRACE_MS;
-    if (late && (t.misfire ?? "skip") === "skip") {
-      setLast(now);
-      this.engine.events.emitEvent("schedule.skipped", { workflowId, triggerId: t.id, missed: count, reason: "misfire" });
+  private checkOne(workflowId: string, enabled: boolean, trigger: ScheduleTrigger, now: number) {
+    const { db, events } = this.engine;
+    const triggerId = trigger.id;
+    const row = q.get<{ last_fire_at: number; pending_at: number | null }>(db,
+      "SELECT last_fire_at, pending_at FROM schedule_state WHERE workflow_id=? AND trigger_id=?", workflowId, triggerId);
+    const save = (cursor: number, pending: number | null) => q.run(db,
+      `INSERT INTO schedule_state(workflow_id,trigger_id,last_fire_at,pending_at) VALUES (?,?,?,?)
+       ON CONFLICT DO UPDATE SET last_fire_at=excluded.last_fire_at,pending_at=excluded.pending_at`,
+      workflowId, triggerId, cursor, pending);
+
+    if (!row || !enabled) {
+      save(now, null);
       return;
     }
-    const overlap = t.overlap ?? "skip_if_running";
-    const active = q.get<{ n: number }>(db, "SELECT COUNT(*) n FROM runs WHERE workflow_id=? AND trigger_id=? AND status NOT IN ('succeeded','failed','canceled')", workflowId, t.id)!.n;
-    if (active && overlap === "skip_if_running") {
-      setLast(latest);
-      this.engine.events.emitEvent("schedule.skipped", { workflowId, triggerId: t.id, reason: "previous run still active" });
+
+    const requestId = (time: number) => `schedule:${triggerId}:${time}`;
+    let pending = row.pending_at;
+    // Admission may have committed immediately before the daemon stopped.
+    if (pending !== null && q.get(db, "SELECT 1 FROM runs WHERE workflow_id=? AND request_id=?", workflowId, requestId(pending))) {
+      pending = null;
+      save(row.last_fire_at, null);
+    }
+    const due = latestDue(trigger, row.last_fire_at, now);
+    if (!due && pending === null) return;
+    const cursor = due?.time ?? row.last_fire_at;
+    if (pending === null && now - cursor > GRACE_MS && trigger.misfire !== "run_once") {
+      save(now, null);
+      events.emitEvent("schedule.skipped", { workflowId, triggerId, missed: due?.count, reason: "misfire" });
       return;
     }
-    if (active && overlap === "queue") return; // try again once the active run ends
-    setLast(latest);
-    this.engine.startRun(workflowId, { triggerId: t.id, triggerType: "schedule", requestId: `schedule:${t.id}:${latest}` });
+
+    const active = trigger.overlap !== "allow" && q.get(db,
+      "SELECT 1 FROM runs WHERE workflow_id=? AND trigger_id=? AND status NOT IN ('succeeded','failed','canceled') LIMIT 1",
+      workflowId, triggerId);
+    if (active && trigger.overlap !== "queue" && pending === null) {
+      save(cursor, null);
+      events.emitEvent("schedule.skipped", { workflowId, triggerId, reason: "previous run still active" });
+      return;
+    }
+
+    // Remember the first accepted occurrence separately from the cron cursor. Further
+    // overlaps coalesce. Replaying after a crash uses the same request ID.
+    const occurrence = pending ?? cursor;
+    if (due) save(cursor, occurrence);
+    if (active) return;
+    this.engine.startRun(workflowId, { triggerId, triggerType: "schedule", requestId: requestId(occurrence) });
+    save(cursor, null);
   }
+}
+
+function latestDue(trigger: ScheduleTrigger, cursor: number, now: number) {
+  const cron = new Cron(trigger.cron, { timezone: trigger.timezone, paused: true });
+  let time = cursor;
+  let count = 0;
+  while (count < 10_000) {
+    const next = cron.nextRun(new Date(time));
+    if (!next || next.getTime() > now) break;
+    time = next.getTime();
+    count++;
+  }
+  return count ? { time, count } : null;
 }

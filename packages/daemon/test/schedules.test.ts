@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env, wf, type Env } from "./helpers.js";
 import { Scheduler } from "../src/schedules.js";
 import { q } from "../src/db.js";
@@ -76,5 +76,89 @@ describe("schedules", () => {
     // 2026-03-08 is the US spring-forward day: 02:30 does not exist locally.
     const next = s.info()[0].nextRunAt!;
     expect(new Date(next).toISOString() >= "2026-03-08T00:00:00.000Z").toBe(true);
+  });
+});
+
+describe("durable pending occurrence", () => {
+  it("retries a failed admission using the original occurrence after grace expires", () => {
+    make(sched(""));
+    let now = Date.parse("2026-12-08T10:01Z");
+    const scheduler = new Scheduler(e.d.engine, () => now);
+    scheduler.check();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const seed = vi.spyOn(e.d.engine.tasks, "seed").mockImplementationOnce(() => { throw Error("disk full"); });
+    try {
+      now = Date.parse("2026-12-08T10:05Z");
+      scheduler.check();
+      expect(error).toHaveBeenCalled();
+      expect(runs()).toHaveLength(0);
+      now += 180_000;
+      scheduler.check();
+      scheduler.check();
+      expect(runs().map(row => row.request_id)).toEqual(["schedule:tick:" + Date.parse("2026-12-08T10:05Z")]);
+    } finally {
+      seed.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it("queues a new occurrence after admission committed but the old cursor was not cleared", () => {
+    make(sched("    overlap: queue\n"));
+    let now = Date.parse("2026-12-08T10:01Z");
+    const scheduler = new Scheduler(e.d.engine, () => now);
+    scheduler.check();
+    now = Date.parse("2026-12-08T10:05Z");
+    scheduler.check();
+    e.d.db.exec("UPDATE schedule_state SET pending_at=last_fire_at");
+    now = Date.parse("2026-12-08T10:10Z");
+    scheduler.check();
+    e.d.engine.cancelRun(e.d.engine.listRuns()[0].id);
+    e.d.engine.tick();
+    scheduler.check();
+    expect(runs().map(row => row.request_id)).toContain("schedule:tick:" + now);
+  });
+
+  it("keeps the first busy occurrence across later ticks, restart and misfire grace", async () => {
+    make(sched("    overlap: queue\n"));
+    let now = Date.parse("2026-12-08T10:01Z");
+    const scheduler = new Scheduler(e.d.engine, () => now);
+    scheduler.check();
+    now = Date.parse("2026-12-08T10:05Z");
+    scheduler.check();
+    now = Date.parse("2026-12-08T10:10Z");
+    scheduler.check();
+    now = Date.parse("2026-12-08T10:15Z");
+    scheduler.check();
+    expect(runs()).toHaveLength(1);
+    const [first] = e.d.engine.listRuns();
+    e.d.engine.cancelRun(first.id);
+    e.d.engine.tick();
+    await e.restart({ safeMode: true });
+    e.d.engine.safeMode = false;
+    now = Date.parse("2026-12-08T10:18Z");
+    const restarted = new Scheduler(e.d.engine, () => now);
+    restarted.check();
+    restarted.check();
+    expect(runs().map(row => row.request_id)).toContain("schedule:tick:" + Date.parse("2026-12-08T10:10Z"));
+    expect(runs()).toHaveLength(2);
+  });
+
+  it.each(["edit", "disable"])("drops stale work on %s", action => {
+    const yaml = sched("    overlap: queue\n");
+    const workflow = make(yaml);
+    let now = Date.parse("2026-12-08T10:01Z");
+    const scheduler = new Scheduler(e.d.engine, () => now);
+    scheduler.check();
+    now = Date.parse("2026-12-08T10:05Z"); scheduler.check();
+    now = Date.parse("2026-12-08T10:10Z"); scheduler.check();
+    e.d.engine.cancelRun(e.d.engine.listRuns()[0].id);
+    e.d.engine.tick();
+    if (action === "edit") e.d.engine.updateWorkflow(workflow.id, { yaml: yaml.replace("@sleep 300ms", "changed") });
+    else {
+      e.d.engine.setWorkflowEnabled(workflow.id, false);
+      e.d.engine.setWorkflowEnabled(workflow.id, true);
+    }
+    scheduler.check();
+    expect(runs()).toHaveLength(1);
   });
 });

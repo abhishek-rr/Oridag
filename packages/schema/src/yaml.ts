@@ -3,9 +3,16 @@ import { canonicalize } from "./canonical.js";
 import type { Diagnostic, WorkflowDef } from "./types.js";
 import { validateWorkflow, type ValidateOptions, hasErrors } from "./validate.js";
 
-export interface ParseResult {
-  workflow?: WorkflowDef;
-  diagnostics: Diagnostic[];
+export type ParseResult =
+  | { workflow: WorkflowDef; diagnostics: Diagnostic[] }
+  | { workflow?: undefined; diagnostics: Diagnostic[] };
+
+/** All external definitions go through this boundary before they can be resolved or stored. */
+export function parseWorkflow(input: unknown, opts: ValidateOptions = {}): ParseResult {
+  const diagnostics = validateWorkflow(input, opts);
+  if (hasErrors(diagnostics)) return { diagnostics };
+  // Validation covers the entire definition. Canonicalization converts numeric timeouts to duration strings.
+  return { workflow: canonicalize(input as WorkflowDef), diagnostics };
 }
 
 /** Find the closest node in the document for a path and return its 1-based line/col. */
@@ -53,13 +60,11 @@ export function parseWorkflowYaml(text: string, opts: ValidateOptions = {}): Par
   } catch (e) {
     return { diagnostics: [{ severity: "error", code: "yaml_syntax", message: (e as Error).message, path: [] }] };
   }
-  const v = validateWorkflow(value, opts);
-  for (const x of v) {
-    const pos = locate(doc, lc, x.path);
-    diagnostics.push({ ...x, line: pos?.line, col: pos?.col });
+  const result = parseWorkflow(value, opts);
+  for (const diagnostic of result.diagnostics) {
+    Object.assign(diagnostic, locate(doc, lc, diagnostic.path));
   }
-  if (hasErrors(diagnostics)) return { diagnostics };
-  return { workflow: canonicalize(value as WorkflowDef), diagnostics };
+  return result;
 }
 
 export function stringifyWorkflow(def: WorkflowDef): string {

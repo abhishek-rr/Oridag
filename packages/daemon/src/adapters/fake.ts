@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Adapter, AdapterContext, AttemptResult } from "./types.js";
+import { isRecord, parseJson } from "./json.js";
 import { selfNodeEnv, spawnHarness } from "./proc.js";
 
 const SCRIPT = fileURLToPath(new URL("./fake-harness.mjs", import.meta.url));
@@ -27,14 +28,16 @@ export const fakeAdapter: Adapter = {
     if (signedOut()) return { ok: false, exitCode: 1, errorCode: "auth_required", error: "Fake harness isn't signed in. Sign in again, then retry the step." };
     let session: string | undefined;
     const p = spawnHarness({
+      signal: ctx.signal, onSpawn: ctx.onSpawn,
       bin: process.execPath,
       args: [SCRIPT],
       cwd: ctx.cwd,
       env: { ...ctx.env, ...selfNodeEnv(), ORIDAG_FAKE_PROMPT: ctx.prompt },
       logFile: ctx.logFile,
       onStdoutLine: async (l) => {
-        let m: { type: string; [k: string]: unknown };
-        try { m = JSON.parse(l); } catch { ctx.onEvent({ kind: "message", text: l }); return; }
+        const m = parseJson(l);
+        if (m === undefined) { ctx.onEvent({ kind: "message", text: l }); return; }
+        if (!isRecord(m)) return;
         if (m.type === "message") ctx.onEvent({ kind: "message", text: String(m.text) });
         else if (m.type === "tool") ctx.onEvent({ kind: "tool", text: String(m.text) });
         else if (m.type === "session") { session = String(m.id); ctx.onSession(session); }
@@ -49,11 +52,8 @@ export const fakeAdapter: Adapter = {
       },
       onStderrLine: (l) => ctx.onEvent({ kind: "stderr", text: l }),
     });
-    if (p.child.pid) ctx.onSpawn(p.child.pid);
-    const onAbort = () => void p.kill();
-    ctx.signal.addEventListener("abort", onAbort);
-    const { code, signal } = await p.exited;
-    ctx.signal.removeEventListener("abort", onAbort);
+    const { code, signal, error } = await p.exited;
+    if (error) return { ok: false, exitCode: code, errorCode: "harness_io", error: error.message };
     if (code === 0) return { ok: true, exitCode: 0, sessionRef: session };
     return {
       ok: false, exitCode: code, sessionRef: session,

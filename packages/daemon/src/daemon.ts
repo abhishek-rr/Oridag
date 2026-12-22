@@ -1,7 +1,9 @@
+import { conflict } from "./errors.js";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import type { Server } from "node:http";
 import { join } from "node:path";
+import { claimDirectory } from "./ownership.js";
 import { openDb, rewriteDataDir, type Database } from "./db.js";
 import { EventLog } from "./events.js";
 import { TaskService } from "./task.js";
@@ -10,7 +12,7 @@ import { Scheduler } from "./schedules.js";
 import { createApi } from "./api.js";
 import { LoginManager } from "./login.js";
 import { isLegacyDataDir, lastLegacyMove, MOVED_FROM_FILE, pathsFor, type Paths } from "./paths.js";
-import { defaultAdapters, detectAll, setHarnessPaths } from "./adapters/index.js";
+import { defaultAdapters, detectAll } from "./adapters/index.js";
 import type { Adapter } from "./adapters/types.js";
 
 export const VERSION = "0.1.0";
@@ -51,7 +53,11 @@ const CRASH_WINDOW = 10 * 60_000;
 const CRASH_LIMIT = 3;
 
 function readLedger(p: string): Ledger {
-  try { return JSON.parse(readFileSync(p, "utf8")); } catch { return { starts: [], clean: true }; }
+  try {
+    const ledger = JSON.parse(readFileSync(p, "utf8"));
+    if (Array.isArray(ledger?.starts) && ledger.starts.every(Number.isFinite) && typeof ledger.clean === "boolean") return ledger;
+  } catch { /* First launch or an interrupted ledger write. */ }
+  return { starts: [], clean: true };
 }
 
 export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> {
@@ -61,10 +67,21 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   if (o.socket) paths.socket = o.socket;
   const moved = lastLegacyMove();
   if (!o.quiet && moved.status === "moved") console.log(`[oridagd] moved data from ${moved.from} to ${moved.to}`);
-  if (!o.quiet && moved.status === "conflict") console.warn(`[oridagd] data exists in both ${moved.from} and ${moved.to}; using ${moved.to} and leaving the other alone`);
+  if (!o.quiet && moved.status === "conflict") console.warn(`[oridagd] could not move ${moved.from} to ${moved.to}. Using ${paths.dataDir}`);
   if (!o.quiet && legacyArg) console.warn(`[oridagd] started with the old data folder ${o.dataDir}; using ${paths.dataDir}. If you installed the service, run \`oridag service install\` again.`);
   mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
   try { chmodSync(paths.dataDir, 0o700); } catch { /* not ours */ }
+  const ownership = claimDirectory(paths.dataDir);
+  if (!ownership) throw new AlreadyRunningError(paths.socket);
+  try {
+    return await startOwnedDaemon(paths, o, () => ownership.close());
+  } catch (error) {
+    ownership.close();
+    throw error;
+  }
+}
+
+async function startOwnedDaemon(paths: Paths, o: DaemonOptions, release: () => void): Promise<DaemonHandle> {
   mkdirSync(paths.tasksDir, { recursive: true });
   mkdirSync(paths.logsDir, { recursive: true });
 
@@ -83,6 +100,15 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   writeFileSync(paths.crashLedger, JSON.stringify(ledger));
 
   const db = openDb(paths.dbFile);
+  try {
+    return await serve(paths, o, db, now, safeMode, release);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+async function serve(paths: Paths, o: DaemonOptions, db: Database, now: number, safeMode: boolean, release: () => void): Promise<DaemonHandle> {
   const movedFrom = join(paths.dataDir, MOVED_FROM_FILE);
   if (existsSync(movedFrom)) {
     const from = readFileSync(movedFrom, "utf8").trim();
@@ -91,11 +117,9 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   }
   const events = new EventLog(db);
   const tasks = new TaskService(db, paths.tasksDir);
-  const adapters = o.adapters ?? defaultAdapters();
+  const adapters: Record<string, Adapter> = o.adapters ?? defaultAdapters(() => engine.settings().harnessPaths);
   const engine = new Engine({ db, events, tasks, logsDir: paths.logsDir, workspacesDir: paths.workspacesDir, adapters, safeMode });
   const scheduler = new Scheduler(engine, Date.now, o.scheduleIntervalMs);
-  setHarnessPaths(engine.settings().harnessPaths);
-  events.on("event", (e) => { if (e.type === "settings.updated") setHarnessPaths(engine.settings().harnessPaths); });
   const recovered = await engine.recover();
   const logins = new LoginManager(adapters, (st) => {
     events.emitEphemeral("harness.login", { ...st });
@@ -105,9 +129,10 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
   let stopping: Promise<void> | undefined;
   const server = createApi({
     engine, version: VERSION, startedAt: now,
-    detect: () => detectAll(adapters, engine.settings().harnessPaths),
+    detect: () => detectAll(adapters),
     logins,
     exitSafeMode: () => {
+      if (engine.restartRequired) throw conflict("Restart the daemon to recover from a storage failure");
       engine.safeMode = false;
       writeFileSync(paths.crashLedger, JSON.stringify({ starts: [], clean: false }));
       engine.events.emitEvent("daemon.updated", { safeMode: false });
@@ -117,13 +142,19 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
     onShutdown: () => void handle.stop().then(() => { if (!o.quiet) console.log("[oridagd] stopped"); }),
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", (e: NodeJS.ErrnoException) => reject(e.code === "EADDRINUSE" ? new AlreadyRunningError(paths.socket) : e));
-    const old = process.umask(0o177);
-    server.listen(paths.socket, () => { process.umask(old); resolve(); });
-  });
-  chmodSync(paths.socket, 0o600);
-  writeFileSync(paths.lockFile, String(process.pid));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", (e: NodeJS.ErrnoException) => reject(e.code === "EADDRINUSE" ? new AlreadyRunningError(paths.socket) : e));
+      const old = process.umask(0o177);
+      try { server.listen(paths.socket, resolve); }
+      finally { process.umask(old); }
+    });
+    chmodSync(paths.socket, 0o600);
+    writeFileSync(paths.lockFile, String(process.pid));
+  } catch (error) {
+    if (server.listening) server.close();
+    throw error;
+  }
 
   engine.start();
   scheduler.start();
@@ -143,11 +174,10 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<DaemonHandle> 
         await logins.stopAll();
         await engine.stop();
         await new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections?.(); });
-        try { unlinkSync(paths.socket); } catch { /* gone */ }
         try { unlinkSync(paths.lockFile); } catch { /* gone */ }
         db.close();
         writeFileSync(paths.crashLedger, JSON.stringify({ starts: [], clean: true }));
-      })();
+      })().finally(release);
       return stopping;
     },
   };

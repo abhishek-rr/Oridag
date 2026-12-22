@@ -132,37 +132,61 @@ const MIGRATIONS: string[] = [
   );
   `,
   `ALTER TABLE step_runs ADD COLUMN retry_base INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE runs ADD COLUMN defaults_json TEXT;`,
+  `ALTER TABLE schedule_state ADD COLUMN pending_at INTEGER;`,
+  `CREATE INDEX attempts_step ON attempts(step_run_id, n);
+   CREATE INDEX interventions_run ON interventions(run_id, status);`,
 ];
 
 export function openDb(file: string): Database {
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
-  const v = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-  for (let i = v; i < MIGRATIONS.length; i++) {
-    tx(db, () => {
-      db.exec(MIGRATIONS[i]);
-      db.exec(`PRAGMA user_version=${i + 1}`);
-    });
+  try {
+    const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+    if (version > MIGRATIONS.length) throw Error("This database requires a newer version of Oridag");
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+    for (let i = version; i < MIGRATIONS.length; i++) {
+      tx(db, () => {
+        db.exec(MIGRATIONS[i]);
+        db.exec(`PRAGMA user_version=${i + 1}`);
+      });
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return db;
 }
 
-let depth = 0;
-/** Run fn in a transaction (re-entrant: nested calls join the outer one). */
+const transactions = new WeakMap<Database, Array<() => void>>();
+
+export function afterCommit(db: Database, publish: () => void) {
+  const pending = transactions.get(db);
+  if (pending) pending.push(publish);
+  else publish();
+}
+
+/** Synchronous nested writes join the outer transaction on this connection. */
 export function tx<T>(db: Database, fn: () => T): T {
-  if (depth > 0) return fn();
+  if (transactions.has(db)) return fn();
+  const pending: Array<() => void> = [];
   db.exec("BEGIN IMMEDIATE");
-  depth++;
+  transactions.set(db, pending);
+  let result: T;
   try {
-    const r = fn();
+    result = fn();
     db.exec("COMMIT");
-    return r;
-  } catch (e) {
+  } catch (error) {
     db.exec("ROLLBACK");
-    throw e;
+    throw error;
   } finally {
-    depth--;
+    transactions.delete(db);
   }
+  // A subscriber failure after COMMIT must never trigger filesystem rollback.
+  for (const publish of pending) {
+    try { publish(); }
+    catch (error) { console.error("[oridagd] failed to publish committed change", error); }
+  }
+  return result;
 }
 
 /**

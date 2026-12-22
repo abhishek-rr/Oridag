@@ -1,38 +1,13 @@
 // Pure helpers for the canvas editor. The editor keeps a plain WorkflowDef-shaped object
 // in memory and sends it to the daemon as `definition`; YAML is only for export/import.
 
+import { API_VERSION, renderTemplate, type ManualTrigger, type ScheduleTrigger, type StepDef as Step, type WorkflowDef as Def, type Diagnostic as Diag } from "@oridag/schema/browser";
+export { STEP_ID_RE as ID_RE } from "@oridag/schema/browser";
+export type { Step, Def, Diag };
 export type Pos = { x: number; y: number };
-export interface InputSpec { type?: "string" | "number" | "boolean"; required?: boolean; default?: string | number | boolean; description?: string }
-export interface Step {
-  name?: string; prompt: string; dependsOn?: string[];
-  harness?: string; model?: string; workingDirectory?: string;
-  timeout?: string; idleTimeout?: string; concurrency?: number; trust?: "trusted" | "ask";
-  retry?: { max: number; backoff?: { initial?: string; factor?: number; max?: string } };
-  interventionTimeout?: string; onInterventionTimeout?: "fail" | "cancel";
-  outputs?: Record<string, { file: string; required?: boolean }>;
-  inputs?: Record<string, { from: string; required?: boolean }>;
-  idempotent?: boolean;
-}
-export interface Trigger {
-  id: string; type: "manual" | "schedule";
-  inputs?: Record<string, any>;
-  cron?: string; timezone?: string; misfire?: "skip" | "run_once"; overlap?: "allow" | "skip_if_running" | "queue";
-}
-export interface Def {
-  apiVersion: "oridag.dev/v1alpha1"; kind: "Workflow";
-  metadata: { id?: string; name: string; description?: string; annotations?: Record<string, string> };
-  defaults?: Omit<Step, "name" | "prompt" | "dependsOn" | "outputs" | "inputs" | "idempotent">;
-  taskTitle?: string;
-  triggers?: Trigger[];
-  steps: Record<string, Step>;
-  "x-oridag-layout"?: Record<string, Pos>;
-}
-export interface Diag { severity: "error" | "warning"; code: string; message: string; path: (string | number)[] }
-
-export const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export function blankWorkflow(): Def {
-  return { apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "Untitled workflow" }, triggers: [{ id: "manual", type: "manual" }], steps: {} };
+  return { apiVersion: API_VERSION, kind: "Workflow", metadata: { name: "Untitled workflow" }, triggers: [{ id: "manual", type: "manual" }], steps: {} };
 }
 
 const isEmpty = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)
@@ -69,6 +44,32 @@ export function upstreamOf(steps: Record<string, Step>, id: string): Set<string>
 /** Would adding "target depends on source" create a cycle? */
 export function wouldCycle(steps: Record<string, Step>, source: string, target: string): boolean {
   return source === target || upstreamOf(steps, source).has(target);
+}
+
+/** Disconnecting steps keeps their file bindings visible for validation and repair. */
+export function setDependency(def: Def, source: string, target: string, connected: boolean): Def {
+  const step = def.steps[target];
+  if (!step || !def.steps[source]) return def;
+  const previous = step.dependsOn ?? [];
+  if (previous.includes(source) === connected || (connected && wouldCycle(def.steps, source, target))) return def;
+  const dependsOn = connected ? [...previous, source] : previous.filter(id => id !== source);
+  return { ...def, steps: { ...def.steps, [target]: { ...step, dependsOn } } };
+}
+
+export function renameInput(def: Def, from: string, to: string): Def {
+  if (def.triggers?.some(trigger => Object.hasOwn(trigger.inputs ?? {}, to))) return def;
+  const triggers = def.triggers?.map(trigger => {
+    if (!trigger.inputs || !Object.hasOwn(trigger.inputs, from)) return trigger;
+    const renamed = structuredClone(trigger);
+    const inputs = renamed.inputs!;
+    inputs[to] = inputs[from];
+    delete inputs[from];
+    return renamed;
+  });
+  const rewrite = (template: string) => renderTemplate(template, { inputs: { [from]: `\${inputs.${to}}` } });
+  const steps = Object.fromEntries(Object.entries(def.steps).map(([id, step]) =>
+    [id, { ...step, prompt: rewrite(step.prompt) }]));
+  return { ...def, triggers, steps, taskTitle: def.taskTitle && rewrite(def.taskTitle) };
 }
 
 export function nextStepId(steps: Record<string, Step>, base = "step"): string {
@@ -111,10 +112,10 @@ export function removeStep(def: Def, id: string): Def {
   return { ...def, steps, ...(layout ? { "x-oridag-layout": layout } : {}) };
 }
 
-export function manualTrigger(def: Def): Trigger | undefined {
+export function manualTrigger(def: Def): ManualTrigger | undefined {
   return (def.triggers ?? []).find((t) => t.type === "manual");
 }
-export function schedules(def: Def): Trigger[] {
+export function schedules(def: Def): ScheduleTrigger[] {
   return (def.triggers ?? []).filter((t) => t.type === "schedule");
 }
 

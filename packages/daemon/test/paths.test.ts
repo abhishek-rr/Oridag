@@ -1,5 +1,6 @@
+import { claimDirectory } from "../src/ownership.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { homeDataDir, legacyDataDir, moveLegacyDataDir, MOVED_FROM_FILE } from "../src/paths.js";
@@ -56,6 +57,18 @@ describe("data folder location", () => {
     expect(existsSync(to)).toBe(false);
   });
 
+  it("respects ownership even before the legacy daemon writes its PID", () => {
+    oldData();
+    const owner = claimDirectory(from)!;
+    try {
+      expect(moveLegacyDataDir(from, to).status).toBe("conflict");
+      expect(readFileSync(join(from, "oridag.db"), "utf8")).toBe("db");
+    } finally {
+      owner.close();
+    }
+    expect(moveLegacyDataDir(from, to).status).toBe("moved");
+  });
+
   it("leaves both alone when each has a database", () => {
     oldData();
     mkdirSync(to);
@@ -75,6 +88,16 @@ describe("data folder location", () => {
     expect(readFileSync(join(to, "oridag.db"), "utf8")).toBe("db");
     expect(readFileSync(join(to, "logs", "daemon.log"), "utf8")).toBe("new log");
     expect(readFileSync(join(to, "logs", "daemon.log.before-move"), "utf8")).toBe("old log");
+  });
+
+  it("finishes an interrupted move before opening a partially moved database", () => {
+    oldData({ "oridag.db-wal": "wal" });
+    mkdirSync(to);
+    writeFileSync(join(to, MOVED_FROM_FILE), from);
+    renameSync(join(from, "oridag.db"), join(to, "oridag.db"));
+    expect(moveLegacyDataDir(from, to).status).toBe("moved");
+    expect(readFileSync(join(to, "oridag.db-wal"), "utf8")).toBe("wal");
+    expect(readFileSync(join(to, "tasks", "run_1", "TASK.md"), "utf8")).toBe("# task");
   });
 
   it("keeps old runs' logs readable after a move", async () => {

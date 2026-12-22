@@ -24,21 +24,29 @@ export class OridagClient {
 
   req<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const data = body === undefined ? undefined : JSON.stringify(body);
-    return this.send<T>(method, path, data, headers, 3);
+    const runRequest = method === "POST" && /^\/v1\/workflows\/[^/]+\/runs$/.test(path)
+      && body && typeof body === "object" && "requestId" in body && typeof body.requestId === "string" && body.requestId;
+    return this.send<T>(method, path, data, headers, method === "GET" || runRequest ? 3 : 0);
   }
 
-  /**
-   * Node's default agent keeps connections alive. If the daemon restarted since, a pooled connection is
-   * dead, and the request fails with ECONNRESET or EPIPE before the new daemon ever sees it. That case
-   * (a reused socket, no response yet) is retried, as Node's docs recommend. Each dead socket is dropped from
-   * the pool, so a retry reaches a live connection; the count only bounds a pathological loop.
-   */
+  // No response does not mean a mutation failed. Only reads and runs with a
+  // deduplication key may retry. Other writes get a fresh socket.
   private send<T>(method: string, path: string, data: string | undefined, headers: Record<string, string>, retries: number): Promise<T> {
     return new Promise((resolve, reject) => {
       let answered = false;
-      const r = request({ socketPath: this.socket, path, method, headers: { ...headers, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
+      const length = data ? Buffer.byteLength(data) : 0;
+      const waitForContinue = length > 16 * 1024;
+      const r = request({
+        socketPath: this.socket, path, method, agent: retries ? undefined : false,
+        headers: {
+          ...headers,
+          ...(data ? { "content-type": "application/json", "content-length": length } : {}),
+          ...(waitForContinue ? { expect: "100-continue" } : {}),
+        },
+      }, res => {
         answered = true;
         const chunks: Buffer[] = [];
+        res.on("error", error => reject(new ClientError(0, "unavailable", error.message)));
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8");
@@ -50,16 +58,20 @@ export class OridagClient {
           } else resolve(parsed as T);
         });
       });
-      r.on("error", (e: NodeJS.ErrnoException) => {
-        if (retries > 0 && !answered && r.reusedSocket && (e.code === "ECONNRESET" || e.code === "EPIPE")) {
+      r.once("error", (e: NodeJS.ErrnoException) => {
+        if (answered) return; // The response stream owns completion from here.
+        if (retries > 0 && r.reusedSocket && (e.code === "ECONNRESET" || e.code === "EPIPE")) {
           this.send<T>(method, path, data, headers, retries - 1).then(resolve, reject);
           return;
         }
         reject(new ClientError(0, "unavailable", e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "oridagd is not running" : e.message));
       });
       r.on("socket", guardSocket);
-      if (data) r.write(data);
-      r.end();
+      // Let the daemon accept a large upload before writing it to the socket.
+      if (waitForContinue) {
+        r.once("continue", () => r.end(data));
+        r.flushHeaders();
+      } else r.end(data);
     });
   }
 
@@ -69,13 +81,23 @@ export class OridagClient {
   del<T = any>(path: string) { return this.req<T>("DELETE", path); }
 
   /** Subscribe to events. Returns a stop function. */
-  events(onEvent: (e: SseEvent) => void, opts: { since?: number; runId?: string; onError?: (e: Error) => void } = {}): () => void {
+  events(onEvent: (e: SseEvent) => void, opts: { since?: number; runId?: string; onOpen?: () => void; onError?: (e: Error) => void } = {}): () => void {
     const qs = new URLSearchParams();
     if (opts.since !== undefined) qs.set("since", String(opts.since));
     if (opts.runId) qs.set("runId", opts.runId);
     let buf = "";
+    let stopped = false;
+    const fail = (error: Error) => {
+      if (stopped) return;
+      stopped = true;
+      r.destroy();
+      opts.onError?.(error);
+    };
     const r = request({ socketPath: this.socket, path: `/v1/events?${qs}`, method: "GET" }, (res) => {
-      if (res.statusCode !== 200) { opts.onError?.(new ClientError(res.statusCode ?? 0, "sse", `events: HTTP ${res.statusCode}`)); res.resume(); return; }
+      if (res.statusCode !== 200) { fail(new ClientError(res.statusCode ?? 0, "sse", `events: HTTP ${res.statusCode}`)); res.resume(); return; }
+      res.on("error", fail);
+      res.on("close", () => fail(new ClientError(0, "unavailable", "event stream closed")));
+      opts.onOpen?.();
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => {
         buf += chunk;
@@ -89,12 +111,16 @@ export class OridagClient {
             else if (line.startsWith("event: ")) event = line.slice(7);
             else if (line.startsWith("data: ")) data += line.slice(6);
           }
-          if (data) onEvent({ id, event, data: JSON.parse(data) });
+          if (!data || stopped) continue;
+          let parsed: SseEvent["data"];
+          try { parsed = JSON.parse(data); }
+          catch { return fail(new Error("Invalid daemon event")); }
+          onEvent({ id, event, data: parsed });
         }
       });
     });
-    r.on("error", (e) => opts.onError?.(e));
+    r.on("error", fail);
     r.end();
-    return () => r.destroy();
+    return () => { stopped = true; r.destroy(); };
   }
 }

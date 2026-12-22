@@ -5,13 +5,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
+import { chromium } from "playwright";
 import { startDaemon } from "../../daemon/dist/index.js";
 import { startUiServer } from "../../cli/dist/ui-server.js";
-
-const require = createRequire(import.meta.url);
-let chromium;
-try { ({ chromium } = require("playwright")); } catch { ({ chromium } = require("/opt/node22/lib/node_modules/playwright")); }
 
 let d, ui, browser, page, dir, project;
 const errors = [];
@@ -266,6 +262,134 @@ test("a signed-out harness: Settings warns, the failed run explains, sign in fro
     await page.waitForSelector(".run-head .pill:has-text('Succeeded')", { timeout: 10000 });
     await page.waitForSelector("[data-testid=nav-warn]", { state: "detached" });
   } finally { delete process.env.ORIDAG_FAKE_SIGNED_OUT_FILE; }
+});
+
+test("Task edit keeps the draft and requires review if another writer saved", async () => {
+  const { id } = d.engine.listRuns({ status: "succeeded" })[0];
+  await page.goto(`${ui.url.split("?")[0]}#/runs/${id}`);
+  await page.click(".tab-body button:has-text('Edit')");
+  const draft = page.locator(".tab-body textarea");
+  await draft.fill("Unpublished draft");
+  const taskUrl = `/v1/runs/${id}/task`;
+  const original = d.engine.tasks.read(id);
+  const updated = await page.request.put(new URL(taskUrl, ui.url).href, { data: { content: "New notes", version: original.version } });
+  assert.equal(updated.status(), 200);
+  await page.getByTestId("task-conflict").getByText("New notes").waitFor({ timeout: 5000 });
+  assert.equal(await draft.inputValue(), "Unpublished draft");
+  const save = page.locator(".tab-body button:has-text('Save')");
+  assert.equal(await save.isDisabled(), true);
+  await draft.fill("New notes and draft");
+  await page.getByTestId("task-conflict").getByRole("button", { name: "I reviewed the latest version" }).click();
+  await save.click();
+  await page.waitForSelector(".md:has-text('New notes and draft')");
+  assert.equal(d.engine.tasks.read(id).content, "New notes and draft");
+});
+
+test("a lost response retries the same request and reviewed revision", async () => {
+  const { workflow } = d.engine.createWorkflow({ yaml: YAML("Retry submission").replace(/triggers:[\s\S]*/, 'steps:\n  step: { prompt: "@say done" }') });
+  const url = `**/v1/workflows/${workflow.id}/runs`;
+  const submissions = [];
+  await page.route(url, async route => {
+    submissions.push(route.request().postDataJSON());
+    if (submissions.length === 1) {
+      await route.fetch();
+      return route.abort();
+    }
+    return route.continue();
+  });
+  try {
+    await page.click("a.nav:has-text('Workflows')");
+    await page.getByTestId(`run-${workflow.id}`).click();
+    await page.getByTestId("start-run").click();
+    await page.waitForSelector("[data-testid=start-run]:has-text('Retry')", { timeout: 5000 });
+    await page.getByTestId("start-run").click();
+    await page.waitForSelector(".run-head .pill:has-text('Succeeded')", { timeout: 10000 });
+    assert.equal(d.engine.listRuns({ workflowId: workflow.id }).length, 1);
+    assert.equal(submissions[0].expectedRevisionId, workflow.revision.id);
+    assert.ok(submissions[0].requestId);
+    assert.deepEqual(submissions[1], submissions[0]);
+  } finally { await page.unroute(url); }
+});
+
+test("a changed revision and a legacy daemon cannot launch an unreviewed workflow", async () => {
+  const { workflow } = d.engine.createWorkflow({ yaml: YAML("Version check") });
+  await page.goto(`${ui.url.split("?")[0]}#/workflows/${workflow.id}`);
+  await page.locator(".editor-head").getByRole("button", { name: "Run", exact: true }).click();
+  await page.fill("#in-topic", "first");
+  d.engine.updateWorkflow(workflow.id, { yaml: YAML("Version check changed") });
+  await page.waitForSelector(".title-input[value='Version check changed']");
+  await page.getByTestId("start-run").click();
+  await page.waitForSelector(".modal:has-text('changed')", { timeout: 5000 });
+  assert.equal(d.engine.listRuns({ workflowId: workflow.id }).length, 0);
+  await page.locator(".modal").getByText("Cancel").click();
+  await page.route("**/v1/health", route => route.fulfill({ json: { ok: true } }));
+  try {
+    await page.locator(".editor-head").getByRole("button", { name: "Run", exact: true }).click();
+    await page.fill("#in-topic", "second");
+    await page.getByTestId("start-run").click();
+    await page.waitForSelector(".modal:has-text('restart')", { timeout: 5000 });
+    assert.equal(d.engine.listRuns({ workflowId: workflow.id }).length, 0);
+    await page.locator(".modal").getByText("Cancel").click();
+  } finally { await page.unroute("**/v1/health"); }
+});
+
+test("invalid or pending validation never exports an earlier draft", async () => {
+  const { workflow } = d.engine.createWorkflow({ yaml: YAML("Validation") });
+  await page.goto(`${ui.url.split("?")[0]}#/workflows/${workflow.id}`);
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']");
+  const path = "**/v1/workflows/validate";
+  const slowResponse = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    delayed.resolve();
+    await slowResponse.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.getByTestId("title-input").fill("Stale");
+  await delayed.promise;
+  await page.getByTestId("more").click();
+  const exportButton = page.getByTestId("export");
+  assert.equal(await exportButton.isDisabled(), true);
+  await page.getByTestId("title-input").fill("");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('1 to fix')");
+  assert.equal(await exportButton.isDisabled(), true);
+  const complete = page.waitForResponse(path);
+  slowResponse.resolve();
+  await complete;
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('1 to fix')", { timeout: 3000 });
+  assert.equal(await exportButton.isDisabled(), true);
+  await page.getByTestId("title-input").fill("Validation");
+  await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('Ready')");
+  assert.equal(await exportButton.isDisabled(), false);
+});
+
+test("the editor preserves detached bindings and explicit zero retries", async () => {
+  const { workflow } = d.engine.createWorkflow({ definition: {
+    apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "Repair graph" },
+    defaults: { harness: "fake", retry: { max: 15 } },
+    steps: {
+      plan: { prompt: "plan", outputs: { plan: { file: "artifacts/plan.md" } } },
+      build: { prompt: "build", dependsOn: ["plan"], inputs: { notes: { from: "plan.plan" } } },
+    },
+  } });
+  await page.goto(`${ui.url.split("?")[0]}#/workflows/${workflow.id}`);
+  await page.click(".node[data-step=build]");
+  const plan = page.getByTestId("deps").getByRole("checkbox", { name: "plan" });
+  await plan.uncheck();
+  await page.waitForSelector(".uses:has-text('plan.plan') .field-err");
+  assert.equal(await page.getByTestId("save").isDisabled(), true);
+  await plan.check();
+  await page.waitForSelector(".uses:has-text('artifacts/plan.md')");
+  const limits = page.getByTestId("exec");
+  await limits.getByRole("button").click();
+  await limits.getByPlaceholder("15", { exact: true }).fill("0");
+  assert.equal(await limits.getByPlaceholder("1", { exact: true }).count(), 1);
+  await page.getByTestId("save").click();
+  await page.waitForSelector("text=revision 2");
+  const saved = d.engine.getWorkflow(workflow.id).definition;
+  assert.equal(saved.steps.build.retry.max, 0);
+  assert.equal(saved.steps.build.inputs.notes.from, "plan.plan");
 });
 
 test("no console errors", () => { assert.deepEqual(errors, []); });

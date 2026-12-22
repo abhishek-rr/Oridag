@@ -71,17 +71,26 @@ export function useResource<T>(path: string | null, refreshOn?: (e: LiveEvent) =
   const pathRef = useRef(path);
   pathRef.current = path;
   const timer = useRef<number | undefined>(undefined);
+  const requestNumber = useRef(0);
   const load = useCallback(async () => {
     const p = pathRef.current;
     if (!p) return;
+    const request = ++requestNumber.current;
     try {
       const data = await get<T>(p);
-      if (pathRef.current === p) setState({ data, loading: false });
+      if (pathRef.current === p && requestNumber.current === request) setState({ data, loading: false });
     } catch (e) {
-      if (pathRef.current === p) setState((s) => ({ data: s.data, error: e as ApiError, loading: false }));
+      if (pathRef.current === p && requestNumber.current === request) setState((s) => ({ data: s.data, error: e as ApiError, loading: false }));
     }
   }, []);
-  useEffect(() => { setState({ loading: !!path }); void load(); }, [path, load]);
+  useEffect(() => {
+    setState({ loading: !!path });
+    void load();
+    return () => {
+      window.clearTimeout(timer.current);
+      requestNumber.current++;
+    };
+  }, [path, load]);
   const refreshRef = useRef(refreshOn);
   refreshRef.current = refreshOn;
   useEffect(() => {
@@ -96,24 +105,4 @@ export function useResource<T>(path: string | null, refreshOn?: (e: LiveEvent) =
   return { ...state, reload: load, setData: (d: T) => setState({ data: d, loading: false }) };
 }
 
-// ───────── types (subset of the daemon's responses) ─────────
-export interface StepView {
-  id: string; stepId: string; name: string; status: string; held: boolean; harness: string; attemptCount: number;
-  nextRetryAt: number | null; error: string | null; errorCode: string | null; sessionRef: string | null; nativeCommand: string | null;
-  workingDirectory: string | null; inWorkspace: boolean;
-  outputs: Record<string, { file: string; digest: string | null }> | null; startedAt: number | null; endedAt: number | null;
-  dependsOn: string[]; attempts: { id: string; n: number; status: string; error: string | null; startedAt: number; endedAt: number | null }[];
-}
-export interface Intervention {
-  id: string; runId: string; stepId: string; kind: "approval" | "question"; status: string; title: string; workflowName: string;
-  payload: { detail?: Record<string, any>; options?: { id: string; label: string; kind?: string }[] }; createdAt: number; expiresAt: number | null;
-}
-export interface RunSummary {
-  id: string; workflowId: string; workflowName: string; status: string; triggerType: string; triggerId: string; inputs: Record<string, any>;
-  error: string | null; createdAt: number; startedAt: number | null; endedAt: number | null; stepCounts: Record<string, number>; openInterventions: number; paused: boolean;
-}
-export interface RunView extends RunSummary { definition: any; steps: StepView[]; interventions: Intervention[]; taskVersion: number }
-export interface WorkflowView {
-  id: string; name: string; enabled: boolean; createdAt: number; updatedAt: number; revision: { id: string; seq: number } | null;
-  yaml?: string; definition: any; lastRun: RunSummary | null; activeRuns: number;
-}
+export type { SettingsView, HealthView, ScheduleView, StepView, Intervention, RunSummary, RunView, WorkflowView } from "@oridag/schema/browser";

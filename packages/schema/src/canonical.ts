@@ -18,6 +18,17 @@ function prune<T extends Record<string, unknown>>(o: T): T {
 function settings(s: StepSettings): StepSettings {
   const out: Record<string, unknown> = {};
   for (const k of SETTINGS_ORDER) if (s[k] !== undefined) out[k] = s[k];
+  // v1alpha1 also accepts numeric milliseconds. The editor and the resolver use duration strings.
+  for (const key of ["timeout", "idleTimeout", "interventionTimeout"]) {
+    if (typeof out[key] === "number") out[key] = `${Math.round(out[key])}ms`;
+  }
+  if (s.retry?.backoff) {
+    const backoff = { ...s.retry.backoff };
+    for (const key of ["initial", "max"] as const) {
+      if (typeof backoff[key] === "number") backoff[key] = `${Math.round(backoff[key])}ms`;
+    }
+    out.retry = { ...s.retry, backoff };
+  }
   return out as StepSettings;
 }
 

@@ -1,5 +1,6 @@
+import { appendOutput, mergeTranscript, type TranscriptLine } from "../transcript";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { get, onEvent, post, put, useResource, type Intervention, type RunView, type StepView } from "../api";
+import { ApiError, get, onEvent, post, put, useResource, type Intervention, type RunView, type StepView } from "../api";
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
 import { Graph } from "../components/Graph";
@@ -159,7 +160,7 @@ function StepInspector({ run, step, onChanged, onClose }: { run: RunView; step: 
         {tab === "transcript" && (
           <>
             {step.attempts.length > 1 && <div className="seg" style={{ marginBottom: 12 }}>{step.attempts.map((a) => <button key={a.id} className={a.id === attempt?.id ? "on" : ""} onClick={() => setAttemptId(a.id)}>#{a.n}</button>)}</div>}
-            {attempt ? <Transcript attemptId={attempt.id} live={["launching", "running", "waiting"].includes(attempt.status)} waiting={step.status === "awaiting_intervention"} runId={run.id} /> : <Empty icon="clock" title="Not started">{step.status === "blocked" ? step.error : "This step will start when the steps it depends on succeed."}</Empty>}
+            {attempt ? <Transcript key={attempt.id} attemptId={attempt.id} live={["launching", "running", "waiting"].includes(attempt.status)} waiting={step.status === "awaiting_intervention"} runId={run.id} /> : <Empty icon="clock" title="Not started">{step.status === "blocked" ? step.error : "This step will start when the steps it depends on succeed."}</Empty>}
           </>
         )}
         {tab === "overview" && (
@@ -194,27 +195,36 @@ function StepInspector({ run, step, onChanged, onClose }: { run: RunView; step: 
   );
 }
 
-interface Ev { ts: number; kind: string; text: string }
 function Transcript({ attemptId, live, waiting, runId }: { attemptId: string; live: boolean; waiting?: boolean; runId: string }) {
-  const [events, setEvents] = useState<Ev[] | null>(null);
+  const [events, setEvents] = useState<TranscriptLine[] | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
-    let alive = true;
-    setEvents(null);
-    get<Ev[]>(`/v1/attempts/${attemptId}/events`).then((e) => alive && setEvents(e)).catch(() => alive && setEvents([]));
-    const off = onEvent((e) => {
-      if (e.type === "attempt.output" && e.runId === runId && e.data.attemptId === attemptId) setEvents((prev) => [...(prev ?? []), e.data.event as Ev]);
+    let generation = 0;
+    const refresh = async () => {
+      const request = ++generation;
+      try {
+        const history = await get<TranscriptLine[]>(`/v1/attempts/${attemptId}/events`);
+        if (request === generation) setEvents(current => mergeTranscript(history, current ?? []));
+      } catch {
+        if (request === generation) setEvents(current => current ?? []);
+      }
+    };
+    const off = onEvent(e => {
+      if (e.type === "reconnected") void refresh();
+      if (e.runId !== runId || e.data.attemptId !== attemptId) return;
+      if (e.type === "attempt.output") setEvents(current => appendOutput(current ?? [], e.data.event));
     });
-    return () => { alive = false; off(); };
-  }, [attemptId, runId]);
+    void refresh();
+    return () => { generation++; off(); };
+  }, [attemptId, runId, live]);
   useEffect(() => { if (stick.current) bottom.current?.scrollIntoView({ block: "end" }); }, [events]);
   if (!events) return <div className="skeleton" />;
   if (!events.length) return <p className="muted">{live ? "Waiting for output…" : "No output was recorded."}</p>;
   const icon: Record<string, string> = { tool: "terminal", status: "dot", stderr: "alert", message: "sparkle" };
   return (
     <div className="transcript" onScroll={(e) => { const el = e.currentTarget.parentElement!; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
-      {events.map((e, i) => <div key={i} className={`ev ${e.kind}`}><span className="ico"><Icon name={icon[e.kind] ?? "dot"} size={13} /></span><span className="txt">{e.text}</span></div>)}
+      {events.map((e, i) => <div key={e.position ?? i} className={`ev ${e.kind}`}><span className="ico"><Icon name={icon[e.kind] ?? "dot"} size={13} /></span><span className="txt">{e.text}</span></div>)}
       {live && <div className="ev status"><span className="ico"><span className="pill blue" style={{ padding: 0, background: "none" }}><span className="d" /></span></span><span className="txt">{waiting ? "Waiting for you — see the banner above" : "Working…"}</span></div>}
       <div ref={bottom} />
     </div>
@@ -224,12 +234,27 @@ function Transcript({ attemptId, live, waiting, runId }: { attemptId: string; li
 function TaskTab({ runId }: { runId: string }) {
   const { data, reload } = useResource<{ content: string; version: number }>(`/v1/runs/${runId}/task`, (e) => e.type === "task.updated" && e.runId === runId);
   const { data: versions } = useResource<{ seq: number; author: string; note: string; createdAt: number }[]>(`/v1/runs/${runId}/task/versions`, (e) => e.type === "task.updated" && e.runId === runId);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ content: string; baseVersion: number } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<{ seq: number; content: string } | null>(null);
   if (!data) return <div className="skeleton" />;
+  const conflict = draft && draft.baseVersion !== data.version;
   const save = async () => {
-    try { await put(`/v1/runs/${runId}/task`, { content: editing, version: data.version }); setEditing(null); toast("Saved"); void reload(); }
-    catch (e: any) { if (e.status === 409) toast("TASK.md changed while you were editing — your text is kept; review and save again.", true); else toastError(e); void reload(); }
+    if (!draft || saving || conflict) return;
+    setSaving(true);
+    try {
+      await put(`/v1/runs/${runId}/task`, { content: draft.content, version: draft.baseVersion });
+      setDraft(null);
+      toast("Saved");
+      void reload();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        toast("TASK.md changed. Your draft is kept. Review the latest version before saving.", true);
+        void reload();
+      } else toastError(error);
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <>
@@ -237,8 +262,8 @@ function TaskTab({ runId }: { runId: string }) {
         <span className="tag mono">TASK.md</span>
         <span className="muted" style={{ fontSize: 12 }}>v{viewing?.seq ?? data.version}</span>
         <div className="spacer" />
-        {editing === null && !viewing && <button className="btn sm ghost" onClick={() => setEditing(data.content)}><Icon name="edit" size={14} /> Edit</button>}
-        {versions && versions.length > 1 && editing === null && (
+        {!draft && !viewing && <button className="btn sm ghost" onClick={() => setDraft({ content: data.content, baseVersion: data.version })}><Icon name="edit" size={14} /> Edit</button>}
+        {versions && versions.length > 1 && !draft && (
           <select className="select" style={{ width: "auto", maxWidth: 170, height: 26, fontSize: 12 }} value={viewing?.seq ?? ""} onChange={async (e) => {
             const seq = Number(e.target.value);
             if (!seq) return setViewing(null);
@@ -250,12 +275,21 @@ function TaskTab({ runId }: { runId: string }) {
           </select>
         )}
       </div>
-      {editing !== null ? (
+      {draft ? (
         <>
-          <textarea className="input mono" style={{ minHeight: 360, fontSize: 12 }} value={editing} onChange={(e) => setEditing(e.target.value)} />
+          {conflict && (
+            <div className="card" data-testid="task-conflict">
+              <strong>TASK.md changed since you started editing v{draft.baseVersion}.</strong>
+              <p>Review v{data.version} below and copy any changes you want to keep into your draft. Saving will replace the latest text.</p>
+              <pre className="detail-pre">{data.content}</pre>
+              <button className="btn sm" onClick={() => setDraft({ ...draft, baseVersion: data.version })}>I reviewed the latest version</button>
+            </div>
+          )}
+          <textarea aria-label="Task draft" disabled={saving} className="input mono" style={{ minHeight: 360, fontSize: 12 }} value={draft.content}
+            onChange={(e) => setDraft({ ...draft, content: e.target.value })} />
           <div className="h-stack" style={{ marginTop: 10, justifyContent: "flex-end" }}>
-            <button className="btn" onClick={() => setEditing(null)}>Cancel</button>
-            <button className="btn primary" onClick={save}>Save</button>
+            <button className="btn" disabled={saving} onClick={() => setDraft(null)}>Cancel</button>
+            <button className="btn primary" disabled={saving || !!conflict} onClick={save}>Save</button>
           </div>
           <p className="muted" style={{ fontSize: 12 }}>Steps that start after you save will read your edits.</p>
         </>

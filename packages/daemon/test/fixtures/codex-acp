@@ -21,6 +21,19 @@ createInterface({ input: process.stdin }).on("line", async (l) => {
     const sid = m.params.sessionId;
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `mode=${process.env.INITIAL_AGENT_MODE ?? "default"} codex=${process.env.CODEX_PATH ? "set" : "unset"}\n\n` } });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run npm test", kind: "execute", status: "pending" });
+    if (text.includes("MALFORMED_EVENTS")) {
+      send(null);
+      update(sid, { sessionUpdate: "plan", entries: {} });
+      update(sid, { sessionUpdate: "plan", entries: [null, { content: {} }] });
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: {} } });
+      update(sid, { sessionUpdate: "unknown" });
+      const bad = await request("session/request_permission", { options: [null, {}] });
+      if (bad?.outcome?.outcome !== "cancelled") process.exit(4);
+    }
+    if (text.includes("MALFORMED_RESULT")) {
+      send({ jsonrpc: "2.0", id: m.id, result: null });
+      return;
+    }
     let stop = "end_turn";
     if (text.includes("NEEDS_APPROVAL")) {
       const r = await request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t1", title: "Run npm test" },

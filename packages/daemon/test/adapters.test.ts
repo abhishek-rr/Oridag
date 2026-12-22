@@ -172,3 +172,15 @@ describe("harness environment", () => {
     expect(selfNodeEnv()).toEqual({});
   });
 });
+
+it.each(["claude-code", "codex"])("ignores malformed optional %s events without losing the final result", async (harness) => {
+  const workflow = await make(harness, "MALFORMED_EVENTS");
+  const result = await runTo(e.c, (await run(workflow.id)).id);
+  expect(result.status).toBe("succeeded");
+});
+
+it.each([["claude-code", "no_result"], ["codex", "agent_error"]])("fails a malformed %s result", async (harness, errorCode) => {
+  const workflow = await make(harness, "MALFORMED_RESULT");
+  const result = await runTo(e.c, (await run(workflow.id)).id);
+  expect(result.steps[0]).toMatchObject({ status: "failed", errorCode });
+});

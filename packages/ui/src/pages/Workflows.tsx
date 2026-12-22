@@ -1,5 +1,6 @@
+import { resolveStep, type Diagnostic } from "@oridag/schema/browser";
 import { useRef, useState } from "react";
-import { post, useResource, type WorkflowView } from "../api";
+import { post, useResource, type WorkflowView, type SettingsView } from "../api";
 import { Link, navigate } from "../router";
 import { Icon } from "../icons";
 import { RunDialog } from "../components/RunDialog";
@@ -8,13 +9,14 @@ import { Empty, HARNESS_LABEL, Modal, Skeleton, StatusPill, fmtAgo, toast, toast
 
 export function WorkflowsPage() {
   const { data, loading, error } = useResource<WorkflowView[]>("/v1/workflows", (e) => e.type.startsWith("workflow.") || e.type === "run.updated" || e.type === "run.created");
+  const { data: settings } = useResource<SettingsView>("/v1/settings", event => event.type === "settings.updated");
   const [running, setRunning] = useState<WorkflowView | null>(null);
-  const [importErrors, setImportErrors] = useState<{ file: string; list: any[] } | null>(null);
+  const [importErrors, setImportErrors] = useState<{ file: string; list: Diagnostic[] } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const importFile = async (f: File) => {
     try {
-      const r = await post("/v1/workflows", { yaml: await f.text() });
-      const sched = (r.workflow.definition?.triggers ?? []).some((t: any) => t.type === "schedule");
+      const r = await post<{ workflow: WorkflowView }>("/v1/workflows", { yaml: await f.text() });
+      const sched = (r.workflow.definition?.triggers ?? []).some(t => t.type === "schedule");
       toast(sched ? "Imported. Its schedules are off until you turn them on." : "Imported");
       navigate(`workflows/${r.workflow.id}`);
     } catch (e: any) {
@@ -40,9 +42,9 @@ export function WorkflowsPage() {
       ) : (
         <div className="list table wf-table">
           {data.map((w) => {
-            const steps = Object.values<any>(w.definition?.steps ?? {});
-            const harnesses = [...new Set(steps.map((s) => s.harness ?? w.definition?.defaults?.harness ?? "claude-code"))];
-            const sched = (w.definition?.triggers ?? []).filter((t: any) => t.type === "schedule");
+            const steps = Object.keys(w.definition.steps);
+            const harnesses = [...new Set(steps.map(id => resolveStep(w.definition, id, settings?.defaults).harness))];
+            const sched = (w.definition?.triggers ?? []).filter(t => t.type === "schedule");
             return (
               <div key={w.id} className="row">
                 <Link to={`workflows/${w.id}`} className="" >

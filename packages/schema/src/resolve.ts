@@ -1,41 +1,39 @@
 import { parseDuration } from "./duration.js";
-import { BUILTIN_DEFAULTS, type RetryPolicy, type GlobalDefaults, type ResolvedStep, type WorkflowDef, type ManualTrigger, type InputSpec } from "./types.js";
+import {
+  BUILTIN_DEFAULTS, MAX_INPUT_LENGTH, type GlobalDefaults, type ResolvedStep, type WorkflowDef,
+  type ManualTrigger, type StepSettings, type InputSpec,
+} from "./types.js";
 
 export function resolveStep(def: WorkflowDef, stepId: string, globals: Partial<GlobalDefaults> = {}): ResolvedStep {
-  const s = def.steps[stepId];
-  if (!s) throw new Error(`unknown step ${stepId}`);
-  const d = def.defaults ?? {};
-  const g = { ...BUILTIN_DEFAULTS, ...stripUndef(globals) };
-  const pick = <K extends keyof typeof s>(k: K) => (s[k] !== undefined ? s[k] : (d as Record<string, unknown>)[k as string]);
-  const retry = (pick("retry") as RetryPolicy | undefined) ?? { max: 0 };
+  const step = def.steps[stepId];
+  if (!step || !Object.hasOwn(def.steps, stepId)) throw new Error(`unknown step ${stepId}`);
+  const defaults = def.defaults ?? {};
+  const setting = <K extends keyof StepSettings>(key: K): StepSettings[K] => step[key] ?? defaults[key];
+  const retry = setting("retry");
   return {
     id: stepId,
-    name: s.name ?? stepId,
-    prompt: s.prompt,
-    dependsOn: s.dependsOn ?? [],
-    harness: (pick("harness") as ResolvedStep["harness"]) ?? g.harness,
-    model: pick("model") as string | undefined,
-    workingDirectory: (pick("workingDirectory") as string | undefined) ?? g.workingDirectory ?? "",
-    timeoutMs: parseDuration((pick("timeout") as string) ?? g.timeout)!,
-    idleTimeoutMs: parseDuration((pick("idleTimeout") as string) ?? g.idleTimeout)!,
+    name: step.name ?? stepId,
+    prompt: step.prompt,
+    dependsOn: step.dependsOn ?? [],
+    harness: setting("harness") ?? globals.harness ?? BUILTIN_DEFAULTS.harness,
+    model: setting("model"),
+    workingDirectory: setting("workingDirectory") ?? globals.workingDirectory ?? "",
+    timeoutMs: parseDuration(setting("timeout") ?? globals.timeout ?? BUILTIN_DEFAULTS.timeout)!,
+    idleTimeoutMs: parseDuration(setting("idleTimeout") ?? globals.idleTimeout ?? BUILTIN_DEFAULTS.idleTimeout)!,
     retry: {
-      max: retry.max ?? 0,
-      initialMs: parseDuration(retry.backoff?.initial ?? "30s")!,
-      factor: retry.backoff?.factor ?? 2,
-      maxMs: parseDuration(retry.backoff?.max ?? "10m")!,
+      max: retry?.max ?? 0,
+      initialMs: parseDuration(retry?.backoff?.initial ?? "30s")!,
+      factor: retry?.backoff?.factor ?? 2,
+      maxMs: parseDuration(retry?.backoff?.max ?? "10m")!,
     },
-    concurrency: (pick("concurrency") as number | undefined) ?? 1,
-    trust: (pick("trust") as ResolvedStep["trust"]) ?? "trusted",
-    interventionTimeoutMs: parseDuration((pick("interventionTimeout") as string) ?? g.interventionTimeout)!,
-    onInterventionTimeout: (pick("onInterventionTimeout") as ResolvedStep["onInterventionTimeout"]) ?? "fail",
-    outputs: s.outputs ?? {},
-    inputs: s.inputs ?? {},
-    idempotent: s.idempotent ?? false,
+    concurrency: setting("concurrency") ?? 1,
+    trust: setting("trust") ?? "trusted",
+    interventionTimeoutMs: parseDuration(setting("interventionTimeout") ?? globals.interventionTimeout ?? BUILTIN_DEFAULTS.interventionTimeout)!,
+    onInterventionTimeout: setting("onInterventionTimeout") ?? "fail",
+    outputs: step.outputs ?? {},
+    inputs: step.inputs ?? {},
+    idempotent: step.idempotent ?? false,
   };
-}
-
-function stripUndef<T extends object>(o: T): Partial<T> {
-  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
 /** Where each effective setting came from, for "inherited" display in the UI. */
@@ -56,18 +54,22 @@ export function validateInputs(trigger: ManualTrigger | undefined, raw: Record<s
   const specs: Record<string, InputSpec> = trigger?.inputs ?? {};
   const values: Record<string, string | number | boolean> = {};
   const errors: { name: string; message: string }[] = [];
-  for (const k of Object.keys(raw)) if (!(k in specs)) errors.push({ name: k, message: "unknown input" });
+  for (const k of Object.keys(raw)) if (!Object.hasOwn(specs, k)) errors.push({ name: k, message: "unknown input" });
   for (const [name, spec] of Object.entries(specs)) {
-    let v = raw[name];
+    let v = Object.hasOwn(raw, name) ? raw[name] : undefined;
     if (v === undefined || v === "") {
       if (spec.default !== undefined) v = spec.default;
       else if (spec.required) { errors.push({ name, message: "required" }); continue; }
       else continue;
     }
+    if (!(typeof v === "string" || typeof v === "boolean" || Number.isFinite(v))) {
+      errors.push({ name, message: "must be a string, number or boolean" });
+      continue;
+    }
     const type = spec.type ?? "string";
     if (type === "number") {
-      const n = typeof v === "number" ? v : Number(v);
-      if (!Number.isFinite(n)) { errors.push({ name, message: "must be a number" }); continue; }
+      const n = typeof v === "string" && v.trim() ? Number(v) : v;
+      if (typeof n !== "number" || !Number.isFinite(n)) { errors.push({ name, message: "must be a number" }); continue; }
       values[name] = n;
     } else if (type === "boolean") {
       if (typeof v === "boolean") values[name] = v;
@@ -76,7 +78,7 @@ export function validateInputs(trigger: ManualTrigger | undefined, raw: Record<s
     } else {
       const sv = String(v);
       if (spec.maxLength !== undefined && sv.length > spec.maxLength) { errors.push({ name, message: `must be at most ${spec.maxLength} characters` }); continue; }
-      if (sv.length > 10_000) { errors.push({ name, message: "too long (max 10,000 characters)" }); continue; }
+      if (sv.length > MAX_INPUT_LENGTH) { errors.push({ name, message: "too long (max 10,000 characters)" }); continue; }
       values[name] = sv;
     }
   }
@@ -87,7 +89,7 @@ export function validateInputs(trigger: ManualTrigger | undefined, raw: Record<s
 export function renderTemplate(tpl: string, ctx: { inputs: Record<string, unknown>; run?: { id: string } }): string {
   return tpl.replace(/\$\{\s*(inputs|run)\.([A-Za-z0-9_-]+)\s*\}/g, (m, ns: string, key: string) => {
     const src = ns === "inputs" ? ctx.inputs : (ctx.run as Record<string, unknown> | undefined);
-    const v = src?.[key];
+    const v = src && Object.hasOwn(src, key) ? src[key] : undefined;
     return v === undefined || v === null ? m : String(v);
   });
 }

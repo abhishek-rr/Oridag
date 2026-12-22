@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanDef, describeCron, nextStepId, removeStep, renameStep, slug, upstreamOf, wouldCycle, type Def } from "../src/editor/model";
+import { cleanDef, describeCron, nextStepId, removeStep, renameInput, renameStep, setDependency, slug, upstreamOf, wouldCycle, type Def } from "../src/editor/model";
 
 const def = (): Def => ({
   apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "W" },
@@ -29,6 +29,32 @@ describe("editor model", () => {
     expect(d.steps.build.dependsOn).toEqual([]);
     expect(d.steps.build.inputs).toEqual({});
     expect(d["x-oridag-layout"]!.plan).toBeUndefined();
+  });
+
+  it("keeps input bindings when disconnecting an edge so the user can repair them", () => {
+    const original = def();
+    original.steps.review.inputs = { notes: { from: "plan.plan" } };
+    const detached = setDependency(original, "plan", "build", false);
+    expect(detached.steps.build.dependsOn).toEqual([]);
+    expect(detached.steps.build.inputs).toEqual(original.steps.build.inputs);
+    expect(detached.steps.review.inputs).toEqual(original.steps.review.inputs);
+    expect(setDependency(detached, "plan", "build", true)).toEqual(original);
+    expect(setDependency(original, "review", "plan", true)).toBe(original);
+    expect(setDependency(original, "plan", "build", true)).toBe(original);
+  });
+
+  it("renames inputs in prompts, task title and schedules without changing unrelated templates", () => {
+    const original = def();
+    original.triggers = [
+      { id: "manual", type: "manual", inputs: { name: { required: true } } },
+      { id: "nightly", type: "schedule", cron: "0 1 * * *", timezone: "UTC", inputs: { name: "audit" } },
+    ];
+    original.taskTitle = "Plan ${ inputs.name }";
+    original.steps.plan.prompt = "${inputs.name} ${inputs.nameSuffix} ${run.id}";
+    const renamed = renameInput(original, "name", "topic");
+    expect(renamed.triggers?.map(t => t.inputs)).toEqual([{ topic: { required: true } }, { topic: "audit" }]);
+    expect(renamed.taskTitle).toBe("Plan ${inputs.topic}");
+    expect(renamed.steps.plan.prompt).toBe("${inputs.topic} ${inputs.nameSuffix} ${run.id}");
   });
 
   it("detects cycles and upstream steps", () => {

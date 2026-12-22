@@ -2,10 +2,9 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Adapter, AdapterContext, AttemptResult, AuthStatus } from "./types.js";
-import { execStatus, execVersion, spawnHarness, which } from "./proc.js";
-import { shq } from "./claude.js";
+import { execStatus, execVersion, spawnHarness, which, shq } from "./proc.js";
+import { stripVTControlCharacters } from "node:util";
 
-const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*\x07/g;
 const AUTH_RE = /(not logged in|kiro-cli login|authentication|unauthorized)/i;
 
 export function kiroArgs(ctx: Pick<AdapterContext, "model" | "prompt">): string[] {
@@ -35,7 +34,7 @@ export const KIRO_SIGN_IN_ERROR = "Kiro isn't signed in on this computer. Run `k
 
 /** Read `kiro-cli whoami`: exit 0 when signed in. The account itself isn't kept. */
 export function parseKiroAuth(code: number | null, out: string): AuthStatus {
-  const t = out.replace(ANSI, "");
+  const t = stripVTControlCharacters(out);
   if (code === 0) return { state: "signed_in", method: /builder id/i.test(t) ? "Builder ID" : /identity center|idc/i.test(t) ? "IAM Identity Center" : undefined };
   if (/not logged in|not signed in|kiro-cli login|login required/i.test(t)) return { state: "signed_out" };
   return { state: "unknown", detail: code === null ? "`kiro-cli whoami` did not answer" : "this Kiro CLI version can't report its sign-in" };
@@ -66,22 +65,20 @@ export function kiroAdapter(binOverride?: () => string | undefined): Adapter {
       const before = snapshot();
       let auth = false;
       const proc = spawnHarness({
+        signal: ctx.signal, onSpawn: ctx.onSpawn,
         bin: p, args: kiroArgs(ctx), cwd: ctx.cwd, logFile: ctx.logFile, stdin: "ignore",
         env: { ...ctx.env, KIRO_CHAT_LOG_FILE: ctx.logFile.replace(/\.log$/, ".kiro.log"), NO_COLOR: "1" },
-        onStdoutLine: (l) => { const t = l.replace(ANSI, ""); if (t.trim()) ctx.onEvent({ kind: "message", text: t }); if (AUTH_RE.test(t)) auth = true; },
-        onStderrLine: (l) => { const t = l.replace(ANSI, ""); if (AUTH_RE.test(t)) auth = true; if (t.trim()) ctx.onEvent({ kind: "stderr", text: t }); },
+        onStdoutLine: (l) => { const t = stripVTControlCharacters(l); if (t.trim()) ctx.onEvent({ kind: "message", text: t }); if (AUTH_RE.test(t)) auth = true; },
+        onStderrLine: (l) => { const t = stripVTControlCharacters(l); if (AUTH_RE.test(t)) auth = true; if (t.trim()) ctx.onEvent({ kind: "stderr", text: t }); },
       });
-      if (proc.child.pid) ctx.onSpawn(proc.child.pid);
-      const onAbort = () => void proc.kill();
-      ctx.signal.addEventListener("abort", onAbort);
-      const { code, signal } = await proc.exited;
-      ctx.signal.removeEventListener("abort", onAbort);
+      const { code, signal, error } = await proc.exited;
+      if (error) return { ok: false, exitCode: code, errorCode: "harness_io", error: error.message };
       const session = diffSessions(before, snapshot());
       if (session) ctx.onSession(session);
       if (code === 0) return { ok: true, exitCode: 0, sessionRef: session };
       if (auth) return { ok: false, exitCode: code, sessionRef: session, errorCode: "auth_required", error: KIRO_SIGN_IN_ERROR };
       return { ok: false, exitCode: code, sessionRef: session, errorCode: signal ? "killed" : "exit_nonzero", error: signal ? `terminated by ${signal}` : `kiro-cli exited with code ${code}` };
     },
-    nativeCommand(ref, cwd) { return `cd ${shq(cwd)} && kiro-cli chat --resume-id ${ref}`; },
+    nativeCommand(ref, cwd) { return `cd ${shq(cwd)} && kiro-cli chat --resume-id ${shq(ref)}`; },
   };
 }

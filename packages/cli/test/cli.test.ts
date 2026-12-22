@@ -36,11 +36,23 @@ beforeAll(async () => {
 afterAll(async () => { await d.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("arg parsing", () => {
+  it("supports global options anywhere and gives -f the meaning of its command", () => {
+    expect(parseArgs(["--socket", "/tmp/test", "apply", "-f", "plan.yaml", "--json"]).flags)
+      .toMatchObject({ socket: "/tmp/test", file: "plan.yaml", json: true });
+    expect(parseArgs(["logs", "last", "-f"]).flags.follow).toBe(true);
+    expect(parseArgs(["answer", "id", "--", "--text", "more"])._).toEqual(["answer", "id", "--text", "more"]);
+  });
+
+  it("rejects typos, missing values and command-inappropriate flags", async () => {
+    for (const args of [["run", "W", "--wiat"], ["apply", "-f"], ["logs", "last", "--wait"], ["run", "W", "-i"]]) {
+      expect((await run(...args)).code).toBe(EXIT.usage);
+    }
+  });
+
   it("handles repeated inputs, = syntax and booleans", () => {
     const a = parseArgs(["run", "x", "-i", "a=1", "--input=b=2", "--wait", "--json"]);
     expect(a._).toEqual(["run", "x"]);
-    expect(a.flags.i).toEqual(["a=1"]);
-    expect(a.flags.input).toEqual(["b=2"]);
+    expect(a.flags.input).toEqual(["a=1", "b=2"]);
     expect(a.flags.wait).toBe(true);
   });
 });
@@ -76,6 +88,32 @@ describe("cli", () => {
     expect((await run("runs")).out).toContain("Greeter");
     expect((await run("show", "last")).out).toContain("hello");
   });
+
+  it("respects mixed input order and aliases and prints one JSON result per invocation", async () => {
+    const started = await run("--json", "run", "Greeter", "-i", "who=old", "--input=who=Ada=2", "-w");
+    expect(started.code).toBe(0);
+    const result = JSON.parse(started.out);
+    expect(result.inputs).toEqual({ who: "Ada=2" });
+    expect(result.requestId).toBeTruthy();
+    expect(result.status).toBe("succeeded");
+    const again = await run("run", "Greeter", "--request-id", result.requestId, "-i", "who=Ada=2", "--json");
+    expect(JSON.parse(again.out).run.id).toBe(result.id);
+    expect(JSON.parse((await run("ls", "--json")).out)[0].name).toBe("Greeter");
+    expect((await run("wf")).out).toContain("Greeter");
+  });
+
+  it("logs follows an active attempt once through completion and exits for ended attempts", async () => {
+    const f = join(dir, "follow.yaml");
+    writeFileSync(f, yaml("Follow", '  hello:\n    prompt: "@say one\\n@sleep 300ms\\n@say two"\n'));
+    await run("apply", "-f", f);
+    const { run: { id } } = JSON.parse((await run("run", "Follow", "-i", "who=Ada", "--json")).out);
+    for (let i = 0; i < 100 && !d.engine.getRun(id).steps[0].attempts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    const followed = await run("logs", id, "-f", "--json");
+    const completed = await run("logs", id, "--follow", "--json");
+    expect(followed.code).toBe(0);
+    expect(followed.out.split("\n").map(line => JSON.parse(line).text).slice(-3)).toEqual(["one", "two", "Finished"]);
+    expect(completed.out).toEqual(followed.out);
+  }, 5000);
 
   it("run --wait on a failing workflow exits 7", async () => {
     const f = join(dir, "fail.yaml");

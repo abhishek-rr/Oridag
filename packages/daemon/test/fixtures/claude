@@ -21,6 +21,12 @@ out({ type: "system", subtype: "init", session_id: sessionId, model: "test-model
 if (prompt.includes("OAUTH_EXPIRED")) { out({ type: "result", subtype: "success", is_error: true, result: "Failed to authenticate: OAuth session expired and could not be refreshed" }); process.exit(1); }
 if (prompt.includes("NO_CREDIT")) { out({ type: "result", subtype: "success", is_error: true, result: "Credit balance is too low" }); process.exit(1); }
 if (prompt.includes("NOT_LOGGED_IN")) { out({ type: "result", subtype: "success", is_error: true, result: "Invalid API key · Please run /login" }); process.exit(1); }
+if (prompt.includes("MALFORMED_EVENTS")) {
+  out(null);
+  out({ type: "assistant", message: { content: {} } });
+  out({ type: "assistant", message: { content: [null, { type: "text", text: {} }] } });
+}
+if (prompt.includes("MALFORMED_RESULT")) { out({ type: "result", is_error: null }); process.exit(0); }
 let decision = "none";
 if (prompt.includes("NEEDS_APPROVAL")) {
   const cfg = JSON.parse(readFileSync(get("--mcp-config"), "utf8")).mcpServers.oridag;

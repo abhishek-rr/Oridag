@@ -16,14 +16,15 @@ design ──► implement (Codex) ──► review (Kiro)
 - **Approvals are skipped by default.** Claude runs with `bypassPermissions`, Codex in `agent-full-access`, and Kiro with `--trust-all-tools`. If a harness still asks for permission, the step pauses and the request waits in the **Inbox** until you allow or deny it.
 - **`trust: ask`** on a step makes the harness ask before it runs tools. This works for Claude and Codex. Kiro can't ask, so validation rejects it there.
 - **Task.** Each attempt works on a private copy of `TASK.md`, and its edits are merged back when it ends. Notes from parallel steps are all kept. Edits from a failed attempt are kept too, inside a "did not finish" callout. True conflicts go under an "unmerged edits" heading, so nothing is lost. Every change is versioned, and you can edit `TASK.md` yourself.
-- **Outputs and inputs.** A step can declare required output files (`outputs`). Later steps can bind to them (`inputs`). If a required file is missing, the step fails with `missing_output`. If a bound file changes after it was produced, the downstream step fails with `failed_inputs`.
+- **Outputs and inputs.** A step can declare required output files (`outputs`). Later steps can bind to them (`inputs`). If a required file is missing, the step fails with `missing_output`. If a bound file changes after it was produced, the downstream step fails with `failed_inputs`. Conflicting declared writes fail with `output_conflict`. Oridag warns if a declared output is unchanged from the inherited copy.
 - **Reliability.**
+  - New runs retain inherited workflow execution settings through retries. Capacity limits and executable paths stay live.
   - Retries back off over time.
   - Timeouts: one for the whole step, one for a step that stops producing output.
   - Concurrency limits apply per step, per harness and globally.
   - You can hold and release single steps, and pause, resume or cancel a run. Cancel kills the whole process group.
-  - After a crash, Oridag kills stray harness processes. Steps marked `idempotent` restart on their own; the rest wait for **Resume**. Three crashes in a row put the daemon in **safe mode**, where nothing new starts until you say so.
-- **Schedules.** Cron triggers run in an IANA timezone. If the machine was off or asleep at the scheduled time, `misfire: skip` drops that run and `misfire: run_once` runs it once afterwards. When a run is still going at the next scheduled time, the overlap policy decides: `allow`, `skip_if_running` or `queue`.
+  - After a crash, Oridag checks process identity before stopping stray harnesses. Only `idempotent` steps whose prior process is confirmed stopped can restart automatically. Check interrupted work before **Resume**. Repeated crashes trigger **safe mode**. A storage failure can require a restart.
+- **Schedules.** Cron triggers run in an IANA timezone. If the machine was off or asleep at the scheduled time, `misfire: skip` drops that run and `misfire: run_once` runs it once afterwards. When a run is still going at the next scheduled time, choose `allow`, `skip_if_running` or `queue`. Queue keeps one pending run at the first overlapping time until it can start. Disabling the workflow or creating a new revision clears that pending run.
 - **Open in terminal.** Every step records its harness session. Copy `claude --resume …`, `codex resume …` or `kiro-cli chat --resume-id …` to continue that session yourself.
 
 ## Install
@@ -206,6 +207,8 @@ steps:
 
 ## Layout
 
+The [maintainer guide](docs/maintainer-guide.md) traces a run, explains recovery and points to the modules to change. The [maintenance review](docs/maintenance-review.md) records the pre-refactor findings and plan.
+
 | Path | What it is |
 |---|---|
 | `packages/schema` | Workflow types, YAML parsing with located diagnostics, validation, canonical hashing, settings resolution |
@@ -235,14 +238,14 @@ Tagged pushes (`v*`) build macOS and Linux packages in GitHub Actions and attach
 ## Tests
 
 ```bash
+pnpm build
 pnpm test
-```
-
-```bash
 pnpm test:e2e
 ```
 
 `pnpm test` runs the unit and integration tests (schema, daemon, adapters, schedules, edge cases, CLI) against a real daemon over its socket. `pnpm test:e2e` drives the built UI in headless Chromium. It needs `pnpm build` first, and once per machine `pnpm exec playwright install chromium` to download the browser.
+
+To check the staged Electron app from a graphical session, run `node apps/desktop/scripts/stage.mjs` followed by `node apps/desktop/scripts/smoke.mjs`. This starts an isolated daemon, runs a fake workflow through the CLI, checks the renderer and reopens the window. The native dialog response is simulated.
 
 The adapter tests use stand-in CLIs (`packages/daemon/test/fixtures/`) that speak each harness's real protocol:
 

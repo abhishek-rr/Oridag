@@ -1,3 +1,5 @@
+import { stripVTControlCharacters as strip } from "node:util";
+
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const wrap = (a: number, b: number) => (s: string) => (tty ? `\x1b[${a}m${s}\x1b[${b}m` : s);
 export const c = { bold: wrap(1, 22), dim: wrap(2, 22), red: wrap(31, 39), green: wrap(32, 39), yellow: wrap(33, 39), cyan: wrap(36, 39) };
@@ -16,7 +18,6 @@ export function statusIcon(s: string): string {
   }
 }
 
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 export function table(head: string[], rows: string[][]): string {
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => strip(r[i] ?? "").length)));
   const line = (r: string[]) => r.map((x, i) => (i === r.length - 1 ? x : x + " ".repeat(w[i] - strip(x).length))).join("  ").trimEnd();

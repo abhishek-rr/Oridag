@@ -2,10 +2,14 @@ import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, readFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname, delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Readable } from "node:stream";
+
+interface ProcessExit { code: number | null; signal: NodeJS.Signals | null; error?: Error }
 
 export interface Spawned {
   child: ChildProcess;
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  exited: Promise<ProcessExit>;
   write(s: string): void;
   kill(): Promise<void>;
 }
@@ -90,51 +94,105 @@ export function scrubInheritedEnv(env: NodeJS.ProcessEnv = process.env): string[
   return removed;
 }
 
-/**
- * Spawn in its own process group so cancel kills the whole tree. stdout/stderr are tee'd
- * to the attempt log; onLine gets complete stdout lines.
- */
+type LineHandler = (line: string) => void | Promise<void>;
+
+/** readline decodes split UTF-8 and CRLF. Limit pending input before readline buffers it. */
+export function readLines(input: Readable, onLine: LineHandler, onError: (error: Error) => void) {
+  let pendingBytes = 0;
+  input.on("error", onError);
+  input.on("data", (chunk: Buffer) => {
+    const newline = Math.max(chunk.lastIndexOf(10), chunk.lastIndexOf(13));
+    pendingBytes = newline < 0 ? pendingBytes + chunk.length : chunk.length - newline - 1;
+    if (pendingBytes > 4 * 1024 * 1024) input.destroy(new Error("Harness output line too long (4 MiB limit)"));
+  });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  lines.on("error", () => lines.close()); // input error reported above
+  lines.on("line", (line) => {
+    try {
+      const pending = onLine(line);
+      if (pending) pending.catch(onError);
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/** Spawn a private process group. All paths, including spawn failure, finish at close. */
 export function spawnHarness(opts: {
   bin: string; args: string[]; cwd: string; env: Record<string, string>; logFile?: string;
-  onStdoutLine?: (l: string) => void; onStderrLine?: (l: string) => void; stdin?: "pipe" | "ignore";
+  onStdoutLine?: LineHandler; onStderrLine?: LineHandler; stdin?: "pipe" | "ignore";
+  signal?: AbortSignal; onSpawn?: (pid: number) => void;
 }): Spawned {
+  opts.signal?.throwIfAborted();
   if (opts.logFile) mkdirSync(dirname(opts.logFile), { recursive: true });
-  const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : { write: (_: unknown) => true, end: () => {} };
   const child = spawn(opts.bin, opts.args, {
     cwd: opts.cwd,
     env: { ...baseEnv(), PATH: harnessPath(opts.bin), ...opts.env },
     detached: true,
     stdio: [opts.stdin ?? "pipe", "pipe", "pipe"],
   });
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    let done = false;
-    child.on("error", (e) => {
-      log.write(`[oridag] spawn error: ${e.message}\n`);
-      if (!done) { done = true; resolve({ code: 127, signal: null }); }
+
+  let failure: Error | undefined;
+  let closed = false;
+  let escalation: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    const pid = child.pid;
+    if (!pid || closed || escalation) return;
+    killGroup(pid, "SIGTERM");
+    escalation = setTimeout(() => {
+      try { process.kill(-pid, "SIGKILL"); } catch { /* group gone */ }
+    }, 5000);
+  };
+  const fail = (error: Error) => {
+    failure ??= error;
+    terminate();
+  };
+
+  const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : undefined;
+  log?.on("error", fail);
+  const exited = new Promise<ProcessExit>((resolve) => {
+    child.on("error", (error) => {
+      log?.write(`[oridag] spawn error: ${error.message}\n`);
+      fail(error);
     });
-    child.on("close", (code, signal) => {
-      if (!done) { done = true; log.end(); resolve({ code, signal }); }
+    child.once("close", async (code, signal) => {
+      closed = true;
+      clearTimeout(escalation);
+      opts.signal?.removeEventListener("abort", terminate);
+      // A child with redirected stdio may ignore TERM and outlive the group leader.
+      // Once the leader exits, signal only its group. The PID itself may be reused.
+      if (escalation && child.pid && isAlive(-child.pid)) {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") failure ??= error as Error; }
+        const deadline = Date.now() + 1000;
+        while (isAlive(-child.pid) && Date.now() < deadline) await delay(25);
+      }
+      const finish = () => resolve({ code: child.pid ? code : 127, signal, error: failure });
+      if (!log || log.closed) return finish();
+      log.once("close", finish);
+      log.end();
     });
   });
-  if (child.stdout) {
-    child.stdout.on("data", (b) => log.write(b));
-    createInterface({ input: child.stdout }).on("line", (l) => opts.onStdoutLine?.(l));
+
+  function watch(stream: Readable | null, handler?: LineHandler) {
+    if (!stream) return;
+    if (log) stream.pipe(log, { end: false });
+    if (handler) readLines(stream, handler, fail);
+    else stream.on("error", fail).resume();
   }
-  if (child.stderr) {
-    child.stderr.on("data", (b) => log.write(b));
-    createInterface({ input: child.stderr }).on("line", (l) => opts.onStderrLine?.(l));
+  watch(child.stdout, opts.onStdoutLine);
+  watch(child.stderr, opts.onStderrLine);
+  child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") fail(error); // process exit reports early stdin close
+  });
+  opts.signal?.addEventListener("abort", terminate, { once: true });
+  if (child.pid) {
+    try { opts.onSpawn?.(child.pid); } catch (error) { fail(error as Error); }
   }
-  child.stdin?.on("error", () => {});
-  const kill = async () => {
-    if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-    killGroup(child.pid, "SIGTERM");
-    const t = setTimeout(() => child.pid && killGroup(child.pid, "SIGKILL"), 5000);
-    await exited;
-    clearTimeout(t);
-  };
   return {
-    child, exited, kill,
-    write: (s) => { if (child.stdin && !child.stdin.destroyed) child.stdin.write(s); },
+    child, exited,
+    async kill() { terminate(); await exited; },
+    write: (s) => { if (child.stdin?.writable) child.stdin.write(s); },
   };
 }
 
@@ -152,12 +210,38 @@ export function processStart(pid: number): Promise<string | null> {
     } catch { return Promise.resolve(null); }
   }
   return new Promise((resolve) => {
-    execFile("ps", ["-o", "lstart=", "-p", String(pid)], (err, out) => resolve(err ? null : out.trim() || null));
+    execFile("ps", ["-o", "lstart=", "-p", String(pid)], { timeout: 2000 }, (err, out) => resolve(err ? null : out.trim() || null));
   });
 }
 
 export function isAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+/**
+ * A daemon restart loses the child handle. Signal only a verified group leader.
+ * A leader that exits leaving live descendants cannot be re-identified for escalation.
+ */
+export async function stopRecoveredProcess(pid: number | null, start: string | null): Promise<"gone" | "killed" | "uncertain"> {
+  if (!pid || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !start) return "uncertain";
+  const gone = () => !isAlive(-pid) && !isAlive(pid);
+  if (gone()) return "gone";
+
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    const marker = await processStart(pid);
+    if (marker !== start) return gone() ? "gone" : "uncertain";
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      return gone() ? "gone" : "uncertain";
+    }
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (gone()) return "killed";
+      await delay(50);
+    }
+  }
+  return gone() ? "killed" : "uncertain";
 }
 
 /**
@@ -169,3 +253,5 @@ export function isAlive(pid: number): boolean {
 export function selfNodeEnv(): Record<string, string> {
   return process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
 }
+
+export const shq = (s: string) => (/^[A-Za-z0-9_\/.@%+=:,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
