@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { APPEARANCES, getAppearance, setAppearance } from "../appearance";
 import { BUILTIN_DEFAULTS, HARNESS_IDS } from "@oridag/schema/browser";
 import { post, put, useResource, type SettingsView, type HealthView, type ScheduleView } from "../api";
 import { Icon } from "../icons";
@@ -12,6 +13,20 @@ function SignInStatus({ h }: { h: Detection }) {
   return <> · <span title={h.auth.detail}>Sign-in not checked</span></>;
 }
 
+function AppearanceSetting() {
+  const [selected, setSelected] = useState(getAppearance);
+  return <>
+    <div className="section-title">Appearance</div>
+    <div className="card appearance-card">
+      <div><strong>Color theme</strong><p className="muted">Use your system appearance or choose a theme. Applies immediately.</p></div>
+      <div className="seg appearance-control" role="group" aria-label="Color theme">
+        {APPEARANCES.map(value => <button key={value} type="button" className={value === selected ? "on" : ""} aria-pressed={value === selected} onClick={() => { setAppearance(value); setSelected(value); }}>
+          <Icon name={value === "system" ? "monitor" : value === "light" ? "sun" : "moon"} size={16} />{value[0].toUpperCase() + value.slice(1)}
+        </button>)}
+      </div>
+    </div>
+  </>;
+}
 export function SettingsPage() {
   const { data: s, setData } = useResource<SettingsView>("/v1/settings", (e) => e.type === "settings.updated");
   const { data: harnesses, reload: redetect, loading: detecting } = useHarnesses();
@@ -19,7 +34,7 @@ export function SettingsPage() {
   const { data: schedules } = useResource<ScheduleView[]>("/v1/schedules", (e) => e.type.startsWith("workflow."));
   const [draft, setDraft] = useState<SettingsView | null>(null);
   const form = draft ?? s;
-  if (!form) return <div className="page narrow"><Skeleton /></div>;
+  if (!form) return <div className="page narrow"><div className="page-head"><h1>Settings</h1></div><AppearanceSetting /><Skeleton /></div>;
   const setDefaults = (patch: SettingsView["defaults"]) =>
     setDraft({ ...form, defaults: { ...form.defaults, ...patch } });
   const save = async () => {
@@ -46,6 +61,8 @@ export function SettingsPage() {
           }}>Resume</button>}
         </div>
       )}
+
+      <AppearanceSetting />
 
       <div className="section-title">Harnesses</div>
       {signedOut(harnesses).map((h) => (

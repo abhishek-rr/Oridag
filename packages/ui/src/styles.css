@@ -30,8 +30,7 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     --bg: #191919; --panel: #222222; --sunken: #202020; --line: #363634; --line-strong: #494846;
     --text: #f2f1ee; --text-2: #c4c2be; --text-3: #aaa8a4;
     --accent: #c9b5ff; --accent-soft: #342b45; --accent-text: #c9b5ff; --on-accent: #211b2b;
@@ -41,7 +40,6 @@
     --amber: #e0bd81; --amber-soft: #382e20; --blue: #a6c5f3; --blue-soft: #253346; --gray-soft: #2c2b2a;
     --shadow: 0 1px 2px rgba(0,0,0,.18); --shadow-lg: 0 12px 40px rgba(0,0,0,.4);
     color-scheme: dark;
-  }
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -77,8 +75,8 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .page-head .sub { color: var(--text-3); font-size: 13px; }
 .spacer { flex: 1; }
 
-/* macOS draws the window controls over the sidebar. The inset goes away in full screen. */
-.mac-desktop .brand { padding-left: max(10px, env(titlebar-area-x, 0px)); overflow: clip; }
+/* Leave the native control row empty. Electron supplies the overlay height (zero in full screen). */
+.mac-desktop .sidebar { padding-top: max(20px, calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 28px) + var(--space))); }
 .mac-desktop :is(.sidebar, .page-head, .run-head) { app-region: drag; user-select: none; }
 .mac-desktop :is(a, button, input, select, textarea, .popover, .overlay) { app-region: no-drag; }
 .mac-desktop .main { position: relative; }
@@ -105,6 +103,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .seg { display: inline-flex; background: var(--gray-soft); border-radius: 8px; padding: 2px; gap: 2px; }
 .seg button { border: 0; background: transparent; padding: 4px 11px; border-radius: 6px; cursor: pointer; color: var(--text-2); font-weight: 500; font-size: 12.5px; }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.appearance-card { padding: 16px 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.appearance-card p { margin: 4px 0 0; font-size: 12.5px; }
+.appearance-control { flex-shrink: 0; }
+.appearance-control button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
 
 /* ── surfaces ── */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
@@ -161,7 +163,9 @@ a.row:hover, .row.clickable:hover { background: var(--sunken); cursor: pointer; 
 .run-head { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 14px; background: var(--bg); }
 .run-head h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 21px; margin: 0; font-weight: 600; letter-spacing: -0.035em; }
 .run-head h1 a:hover { text-decoration: underline; }
-.run-body { gap: var(--space); padding: calc(var(--space) * 2); }
+.run-body { gap: calc(var(--space) / 2); padding: calc(var(--space) * 2); }
+/* The two rounded panels already show their boundaries. Keep the splitter interactive but quiet. */
+.run-body .splitter:not(:hover, :active, :focus-visible)::before { background: transparent; }
 .run-body > .canvas, .run-body > .inspector:not([hidden]) { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; min-width: 0; background: var(--panel); }
 .run-body > .canvas { background: var(--bg); }
 .tabs { display: flex; gap: 4px; padding: 12px 16px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -363,9 +367,10 @@ kbd { font: 11.5px var(--mono); min-width: 74px; text-align: center; padding: 3p
 .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--gray-soft), var(--sunken), var(--gray-soft)); background-size: 200% 100%; animation: sk 1.2s infinite; }
 @keyframes sk { to { background-position: -200% 0 } }
 @media (max-width: 1000px) {
-  .run-body { flex-direction: column; gap: calc(var(--space) / 2); padding: var(--space); }
+  .run-body { flex-direction: column; gap: calc(var(--space) / 4); padding: var(--space); }
   .app { grid-template-columns: 64px minmax(0, 1fr); }
   .nav { justify-content: center; }
+  .brand { justify-content: center; padding-inline: 0; }
   /* Hide the labels visually, not from assistive technology. Keep the connection dot visible. */
   .nav > span, .brand > span:not(.brand-mark), .sidebar-foot > span:last-child { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
   .sidebar-foot { justify-content: center; }

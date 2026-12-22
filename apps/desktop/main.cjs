@@ -128,9 +128,9 @@ async function createWindow() {
   const win = new BrowserWindow({
     ...(ICON && process.platform !== "darwin" ? { icon: ICON } : {}),
     width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false, title: "Oridag",
-    // Keep native traffic lights aligned with the sidebar brand. Electron exposes their inset to CSS.
+    // Keep the platform-native window controls; CSS reserves the overlay height above the brand.
     ...(process.platform === "darwin" && {
-      titleBarStyle: "hiddenInset", titleBarOverlay: true, trafficLightPosition: { x: 14, y: 25 },
+      titleBarStyle: "hiddenInset", titleBarOverlay: true,
     }),
     backgroundColor: "#fbfbfc", focusable: !hiddenTest,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false, preload: path.join(__dirname, "preload.cjs") },

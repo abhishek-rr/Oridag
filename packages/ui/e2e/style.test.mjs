@@ -115,6 +115,34 @@ test('neutral Run Detail style: real success, intervention and blocked states in
     await page.getByRole('button',{name:'Overview',exact:true}).click();
     await page.waitForSelector('.kv .pill:has-text("Skipped")');
     assert.equal(await page.locator('.node.s-skipped').evaluate(el=>getComputedStyle(el).opacity),'1');
+    // A quiet divider still has pointer and keyboard affordances.
+    const divider = page.getByRole('separator', { name: 'Run inspector' });
+    await page.mouse.move(205,20);
+    assert.equal(await divider.evaluate(el => getComputedStyle(el,'::before').backgroundColor), 'rgba(0, 0, 0, 0)');
+    await divider.hover();
+    assert.notEqual(await divider.evaluate(el => getComputedStyle(el,'::before').backgroundColor), 'rgba(0, 0, 0, 0)');
+    // Forced light and dark persist across reload; system follows OS again.
+    await page.getByRole('link',{name:'Settings',exact:true}).click();
+    const themes=page.getByRole('group',{name:'Color theme'});
+    await themes.getByRole('button',{name:'System'}).waitFor();
+    await page.emulateMedia({colorScheme:'dark'});
+    await themes.getByRole('button',{name:'Light'}).click();
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
+    await page.reload();
+    assert.equal(await themes.getByRole('button',{name:'Light'}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+    await themes.getByRole('button',{name:'Dark'}).click();
+    await page.emulateMedia({colorScheme:'light'});
+    await page.reload();
+    assert.equal(await themes.getByRole('button',{name:'Dark'}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await themes.getByRole('button',{name:'System'}).click();
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+    await screenshot('settings-dark');
+    await themes.getByRole('button',{name:'Light'}).click();
+    await screenshot('settings-light');
     assert.deepEqual(errors,[]);
   } finally {
     await browser?.close(); await server?.close(); await daemon?.stop();

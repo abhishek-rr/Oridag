@@ -19,7 +19,7 @@ export function App() {
   const needSignIn = signedOut(harnesses).length > 0;
   const [section, a, b] = route;
   const nav = (to: string, icon: string, label: string, badge?: number, warn?: string) => (
-    <Link to={to} className={`nav ${section === to ? "active" : ""}`}><Icon name={icon} /><span>{label}</span>
+    <Link to={to} className={`nav ${section === to ? "active" : ""}`}><Icon name={icon} size={19} /><span>{label}</span>
       {badge ? <span className="badge">{badge}</span> : warn ? <span className="badge" title={warn} data-testid="nav-warn">!</span> : null}</Link>
   );
   let page;
