@@ -135,6 +135,11 @@ steps:
   await reopened.locator("aside").waitFor();
   assert.equal((await reopened.locator("aside").boundingBox()).width, inspectorWidth);
   assert.equal((await client.get("/v1/health")).pid, pid);
+  await reopened.getByTitle("Open workflow").click();
+  await reopened.getByTestId("wf-name").waitFor();
+  await reopened.locator(".node[data-step=design]").click();
+  await reopened.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(await reopened.getByTestId("wf-name").inputValue(), "Desktop smoke");
   // Submit through the CLI, review through Electron and confirm the decision in CLI history.
   writeFileSync(file, `apiVersion: oridag.dev/v1alpha1
 kind: Workflow

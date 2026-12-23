@@ -109,8 +109,9 @@ Desktop packages include the same folder under `resources/skills/oridag-workflow
   Open requests appear above the graph. The overview retains past decisions. The **⋯** menu lets you copy the run ID or, in the desktop app, open the folder containing `TASK.md` and `artifacts/`.
 - **Workflows → editor.** Click **Add a step** on the empty canvas. Steps with no dependencies can run as soon as the run begins.
   - Add steps with **+ Step** (or `N`), connect them by dragging from a step's right edge, and delete with `Delete`. Loops are refused. Undo and redo work as usual.
-  - Click a step to open its settings on the right: name, prompt, which steps it runs after, the files it produces and uses, and agent and limits (harness, model, project folder, permissions, time limits, retries). Blank fields inherit from the workflow or from Settings, and the inherited value is shown.
-  - Open **Settings** for the workflow's name, project folder, variables, schedules, and step defaults. Click **Run** to start the saved revision immediately.
+  - The **Workflow** panel opens on the right. Name the workflow, choose an optional project folder, or expand **Step defaults**, **Variables** or **Schedules**.
+  - Select a step to edit its prompt, dependencies and files. Expand **Agent and limits** to see where each value comes from. Click **Overridden** to reset that setting for this step.
+  - Click **‹ Workflow** or empty canvas space to return to the workflow. Press `Esc` to go back one level, then again to collapse the panel. **Run** starts the saved revision immediately.
   - Problems show on the step and next to the field, and the header lists them. Saving creates a new revision; moving nodes alone doesn't. Runs in progress keep the revision they started with.
   - YAML is only for moving workflows around: **Export as YAML** in the editor's menu, **Import** on the Workflows page.
 - **Inbox.** Decisions, questions, and external waits across all runs. The badge counts requests that need your attention.

@@ -9,7 +9,7 @@ import { HARNESS_LABEL } from "../components/ui";
 import { Icon } from "../icons";
 import { wouldCycle, type Def, type Pos } from "./model";
 
-export type Selection = { kind: "step"; id: string } | { kind: "workflow" } | null;
+export type Selection = { kind: "workflow" } | { kind: "step" | "edge"; id: string };
 export type CanvasContext = {
   point: Pos;
   target: { kind: "canvas"; position: Pos } | { kind: "step" | "edge"; id: string };
@@ -39,11 +39,9 @@ const nodeTypes = { step: StepNode };
 export interface CanvasProps {
   def: Def;
   selection: Selection;
-  selectedEdge: string | null;
   problemSteps: Set<string>;
   defaultHarness: string;
   onSelect: (s: Selection) => void;
-  onSelectEdge: (id: string | null) => void;
   onConnect: (source: string, target: string) => void;
   onLayout: (layout: Record<string, Pos>) => void;
   onAddFirst: () => void;
@@ -89,7 +87,7 @@ function Inner(p: CanvasProps) {
           harness: HARNESS_LABEL[s.harness ?? def.defaults?.harness ?? p.defaultHarness] ?? s.harness ?? "",
           preview: (s.prompt ?? "").trim().split("\n")[0].slice(0, 90),
           ask: (s.trust ?? def.defaults?.trust) === "ask",
-          problem: p.problemSteps.has(id), selected: selection?.kind === "step" && selection.id === id,
+          problem: p.problemSteps.has(id), selected: selection.kind === "step" && selection.id === id,
         } satisfies StepData,
       });
     }
@@ -98,17 +96,18 @@ function Inner(p: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(build());
   useEffect(() => { setNodes(build()); }, [def, selection, p.problemSteps, p.defaultHarness]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const selectedEdge = selection.kind === "edge" ? selection.id : null;
   const edges: Edge[] = useMemo(() => {
     const out: Edge[] = [];
     for (const id of ids) {
       const deps = (def.steps[id].dependsOn ?? []).filter((d) => def.steps[d]);
       for (const d of deps) {
         const eid = `${d}->${id}`;
-        out.push({ id: eid, source: d, target: id, type: "smoothstep", selected: p.selectedEdge === eid, className: p.selectedEdge === eid ? "sel" : "", interactionWidth: 18 });
+        out.push({ id: eid, source: d, target: id, type: "smoothstep", selected: selectedEdge === eid, className: selectedEdge === eid ? "sel" : "", interactionWidth: 18 });
       }
     }
     return out;
-  }, [def, p.selectedEdge]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [def, selectedEdge]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rf = useReactFlow();
   const openMenu = (event: React.MouseEvent | MouseEvent, target?: CanvasContext["target"]) => {
@@ -135,7 +134,7 @@ function Inner(p: CanvasProps) {
 
   // When the side pane opens over a step, pan just enough to keep the selected node in view.
   const wrap = useRef<HTMLDivElement>(null);
-  const selId = selection?.kind === "step" ? selection.id : null;
+  const selId = selection.kind === "step" ? selection.id : null;
   useEffect(() => {
     if (!selId) return;
     const t = setTimeout(() => {
@@ -164,8 +163,8 @@ function Inner(p: CanvasProps) {
         return { ...change, position };
       }))}
       onNodeClick={(_, n) => p.onSelect({ kind: "step", id: n.id })}
-      onEdgeClick={(_, e) => p.onSelectEdge(e.id)}
-      onPaneClick={() => { p.onSelect(null); p.onSelectEdge(null); }}
+      onEdgeClick={(_, e) => p.onSelect({ kind: "edge", id: e.id })}
+      onPaneClick={() => p.onSelect({ kind: "workflow" })}
       onPaneContextMenu={event => openMenu(event)}
       onNodeContextMenu={(event, node) => openMenu(event, { kind: "step", id: node.id })}
       onEdgeContextMenu={(event, edge) => openMenu(event, { kind: "edge", id: edge.id })}
