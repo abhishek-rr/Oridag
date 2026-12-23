@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_RECHECK, MAX_RETRIES, formatDuration, resolveStep, type RetryPolicy, type GlobalDefaults as Globals, type HarnessId, type ScheduleTrigger } from "@oridag/schema/browser";
+import { DEFAULT_RECHECK, MAX_RETRIES, formatDuration, resolveStep, settingSource, type StepSettings, type RetryPolicy, type GlobalDefaults as Globals, type HarnessId, type ScheduleTrigger } from "@oridag/schema/browser";
 import { Icon } from "../icons";
 import { HARNESS_LABEL } from "../components/ui";
 import {
@@ -13,12 +13,12 @@ export interface HarnessOption { harness: HarnessId; available: boolean }
 export const canPickFolder = () => typeof window !== "undefined" && !!window.oridagDesktop?.chooseFolder;
 
 // ───────── form building blocks ─────────
-export function Field({ label, hint, errors, children, inline }: { label: ReactNode; hint?: ReactNode; errors?: Diag[]; children: ReactNode; inline?: boolean }) {
+export function Field({ label, detail, hint, errors, children, inline }: { label: ReactNode; detail?: ReactNode; hint?: ReactNode; errors?: Diag[]; children: ReactNode; inline?: boolean }) {
   const errs = errors?.filter((d) => d.severity === "error") ?? [];
   const warns = errors?.filter((d) => d.severity === "warning") ?? [];
   return (
     <div className={`field ${inline ? "inline" : ""} ${errs.length ? "invalid" : ""}`}>
-      <label>{label}</label>
+      {detail ? <div className="field-heading"><label>{label}</label>{detail}</div> : <label>{label}</label>}
       {children}
       {errs.map((d, i) => <div key={i} className="field-err">{d.message}</div>)}
       {warns.map((d, i) => <div key={`w${i}`} className="field-warn">{d.message}</div>)}
@@ -32,7 +32,7 @@ function Section({ title, summary, children, defaultOpen = true, testid }: { tit
   return (
     <section className={`pane-section ${open ? "open" : ""}`} data-testid={testid}>
       <button className="pane-section-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span>{title}</span>{!open && summary && <span className="summary">{summary}</span>}
+        <span>{title}{!open && summary && <span className="summary">{summary}</span>}</span>
         <span className="spacer" /><Icon name="back" size={14} className="chev" />
       </button>
       {open && <div className="pane-section-body">{children}</div>}
@@ -56,10 +56,12 @@ function HarnessSelect({ value, onChange, inherit, options, testid }: { value?: 
   return (
     <select className="select" value={value ?? ""} onChange={(e) => onChange(ids.find(id => id === e.target.value))} data-testid={testid}>
       <option value="">{inherit}</option>
-      {ids.map((h) => {
-        const o = options.find((x) => x.harness === h);
-        return <option key={h} value={h}>{HARNESS_LABEL[h] ?? h}{o && !o.available ? " (not installed)" : ""}</option>;
-      })}
+      <optgroup label="Override">
+        {ids.map((h) => {
+          const o = options.find((x) => x.harness === h);
+          return <option key={h} value={h}>{HARNESS_LABEL[h] ?? h}{o && !o.available ? " (not installed)" : ""}</option>;
+        })}
+      </optgroup>
     </select>
   );
 }
@@ -85,10 +87,6 @@ function CommitInput({ value, onCommit, className = "input", testid, validate }:
 
 const toolPermissionsHint = "This controls tool use. Steps can still ask for approval or clarification in the Inbox.";
 
-function from(source: "step" | "workflow" | "settings" | "built-in") {
-  return source === "workflow" ? "from workflow settings" : source === "settings" ? "from Settings" : "default";
-}
-
 // ───────── step ─────────
 export function StepPanel({ id, def, update, diags, globals, decisionTimeout, harnesses, onDelete, onRenamed, onNameCommit }: {
   id: string; def: Def; update: Update; diags: Diag[]; globals: Globals; decisionTimeout?: string; harnesses: HarnessOption[];
@@ -106,17 +104,40 @@ export function StepPanel({ id, def, update, diags, globals, decisionTimeout, ha
   const available = [...upstream].flatMap((u) => Object.entries(def.steps[u]?.outputs ?? {}).map(([o, spec]) => ({ ref: `${u}.${o}`, label: `${def.steps[u].name || u} › ${spec.file || o}`, name: o })));
   const bound = new Set(Object.values(s.inputs ?? {}).map((b) => b.from));
 
-  const wfHarness = def.defaults?.harness;
-  const harnessInherit = `${HARNESS_LABEL[wfHarness ?? globals.harness] ?? wfHarness ?? globals.harness} (${from(wfHarness ? "workflow" : "settings")})`;
-  const wd = def.defaults?.workingDirectory ? { v: def.defaults.workingDirectory, src: "workflow" as const } : globals.workingDirectory ? { v: globals.workingDirectory, src: "settings" as const } : null;
-  const inh = (k: "timeout" | "idleTimeout" | "interventionTimeout") => def.defaults?.[k] ? `${def.defaults[k]} · ${from("workflow")}` : `${globals[k]} · ${from("settings")}`;
+  const inheritedHarness = def.defaults?.harness ?? globals.harness;
+  const inheritedFolder = def.defaults?.workingDirectory ?? globals.workingDirectory;
+  function sourceLabel(key: keyof StepSettings) {
+    switch (settingSource(def, id, key)) {
+      case "step": return "Overridden";
+      case "workflow": return "From workflow";
+      case "global":
+        if (key === "interventionTimeout" && !decisionTimeout) return "Default";
+        return key in globals ? "From Settings" : "Default";
+    }
+  }
+  function setting(key: keyof StepSettings, label: string, resetLabel = label) {
+    const source = sourceLabel(key);
+    return {
+      label, errors: at(key),
+      detail: s[key] === undefined ? <span className="muted">{source}</span> : (
+        <button className="link-btn" title="Use inherited value" aria-label={`Reset ${resetLabel} to inherited value`}
+          onClick={() => set({ [key]: undefined }, `reset.${key}`)}>
+          {source} <Icon name="undo" size={12} />
+        </button>
+      ),
+    };
+  }
   const effective = resolveStep(def, id, globals);
   const { trust } = effective;
   const retry = s.retry ?? def.defaults?.retry;
   const setBackoff = (change: RetryPolicy["backoff"]) => {
     if (retry) set({ retry: { ...retry, backoff: { ...retry.backoff, ...change } } }, "backoff");
   };
-  const execSummary = [s.harness ? HARNESS_LABEL[s.harness] : null, s.timeout && `timeout ${s.timeout}`, trust === "ask" ? "asks first" : null].filter(Boolean).join(" · ");
+  const execSummary = [
+    HARNESS_LABEL[effective.harness], sourceLabel("harness"),
+    trust === "ask" ? "Ask first" : s.trust && "Skip approvals",
+    s.timeout && `${s.timeout} limit`,
+  ].filter(Boolean).join(" · ");
 
   const insert = (text: string) => {
     const el = prompt.current;
@@ -215,41 +236,43 @@ export function StepPanel({ id, def, update, diags, globals, decisionTimeout, ha
         ) : !Object.keys(s.inputs ?? {}).length && <p className="muted pane-note">Files that earlier steps produce can be passed in here. Oridag checks they haven't changed since.</p>}
       </Section>
 
-      <Section title="Agent and limits" summary={execSummary || "Inherited"} defaultOpen={false} testid="exec">
+      <Section title="Agent and limits" summary={execSummary} defaultOpen={false} testid="exec">
         <div className="grid-2">
-          <Field label="Agent" errors={at("harness")}>
-            <HarnessSelect value={s.harness} onChange={(v) => set({ harness: v }, "harness")} inherit={harnessInherit} options={harnesses} testid="step-harness" />
+          <Field {...setting("harness", "Agent")}>
+            <HarnessSelect value={s.harness} onChange={(v) => set({ harness: v }, "harness")} inherit={HARNESS_LABEL[inheritedHarness]} options={harnesses} testid="step-harness" />
           </Field>
-          <Field label="Model" errors={at("model")}>
+          <Field {...setting("model", "Model")}>
             <input className="input" value={s.model ?? ""} placeholder={def.defaults?.model ?? "Agent default"} onChange={(e) => set({ model: e.target.value || undefined }, "model")} />
           </Field>
         </div>
-        <Field label="Project folder" errors={at("workingDirectory")} hint={wd ? `Leave empty to use ${wd.v} (${from(wd.src)}).` : "Optional. Leave empty and the step works in a fresh folder for each run."}>
-          <FolderField value={s.workingDirectory ?? ""} onChange={(v) => set({ workingDirectory: v || undefined }, "wd")} placeholder={wd?.v ?? "A fresh folder for each run"} />
+        <Field {...setting("workingDirectory", "Project folder")}>
+          <FolderField value={s.workingDirectory ?? ""} onChange={(v) => set({ workingDirectory: v || undefined }, "wd")} placeholder={inheritedFolder ?? "A fresh folder for each run"} />
         </Field>
-        <Field label="Tool permissions" errors={at("trust")} hint={toolPermissionsHint}>
+        <Field {...setting("trust", "Tool permissions")} hint={toolPermissionsHint}>
           <div className="seg">
             <button className={trust !== "ask" ? "on" : ""} onClick={() => set({ trust: def.defaults?.trust === "ask" ? "trusted" : undefined }, "trust")}>Skip approvals</button>
-            <button className={trust === "ask" ? "on" : ""} onClick={() => set({ trust: "ask" }, "trust")}>Ask first</button>
+            <button className={trust === "ask" ? "on" : ""} onClick={() => set({ trust: def.defaults?.trust === "ask" ? undefined : "ask" }, "trust")}>Ask first</button>
           </div>
         </Field>
         <div className="grid-2">
-          <Field label="Time limit" errors={at("timeout")}><DurationInput value={s.timeout} onChange={(v) => set({ timeout: v }, "timeout")} placeholder={inh("timeout")} /></Field>
-          <Field label="Stop if silent for" errors={at("idleTimeout")}><DurationInput value={s.idleTimeout} onChange={(v) => set({ idleTimeout: v }, "idle")} placeholder={inh("idleTimeout")} /></Field>
-          <Field label="Approval wait limit" errors={at("interventionTimeout")}
+          <Field {...setting("timeout", "Time limit")}><DurationInput value={s.timeout} onChange={(v) => set({ timeout: v }, "timeout")} placeholder={def.defaults?.timeout ?? globals.timeout} /></Field>
+          <Field {...setting("idleTimeout", "Stop if silent for")}><DurationInput value={s.idleTimeout} onChange={(v) => set({ idleTimeout: v }, "idle")} placeholder={def.defaults?.idleTimeout ?? globals.idleTimeout} /></Field>
+          <Field {...setting("interventionTimeout", "Approval wait limit")}
             hint={s.interventionTimeout || def.defaults?.interventionTimeout || decisionTimeout
               ? "Applies to live tool requests, approvals and clarifications."
               : `Approvals and clarifications wait indefinitely. Live tool requests expire after ${globals.interventionTimeout}.`}>
             <DurationInput value={s.interventionTimeout} onChange={(v) => set({ interventionTimeout: v }, "itimeout")}
-              placeholder={def.defaults?.interventionTimeout || decisionTimeout ? inh("interventionTimeout") : "No limit"} />
+              placeholder={def.defaults?.interventionTimeout ?? decisionTimeout ?? "No limit"} />
           </Field>
-          <Field label="If nobody answers">
+          <Field {...setting("onInterventionTimeout", "If nobody answers")}>
             <select className="select" value={s.onInterventionTimeout ?? ""} onChange={(e) => set({ onInterventionTimeout: (e.target.value || undefined) as Step["onInterventionTimeout"] }, "onit")}>
-              <option value="">{def.defaults?.onInterventionTimeout === "cancel" ? "Cancel the attempt" : "Fail the step"} (inherited)</option>
-              <option value="fail">Fail the step</option><option value="cancel">Cancel the attempt</option>
+              <option value="">{def.defaults?.onInterventionTimeout === "cancel" ? "Cancel attempt" : "Fail the step"}</option>
+              <optgroup label="Override">
+                <option value="fail">Fail the step</option><option value="cancel">Cancel attempt</option>
+              </optgroup>
             </select>
           </Field>
-          <Field label="Parallel runs of this step" errors={at("concurrency")}>
+          <Field {...setting("concurrency", "Parallel runs of this step")}>
             <input className="input" type="number" min={1} value={s.concurrency ?? ""} placeholder={String(effective.concurrency)}
               onChange={(e) => set({ concurrency: e.target.value === "" ? undefined : Math.max(1, Math.floor(+e.target.value)) }, "conc")} />
           </Field>
@@ -266,7 +289,7 @@ export function StepPanel({ id, def, update, diags, globals, decisionTimeout, ha
           ? "The same limit and timing apply to transient failures and checks while waiting."
           : `By default, transient failures get no retries. Waiting steps check up to ${DEFAULT_RECHECK.max} times, starting after ${DEFAULT_RECHECK.backoff.initial}. The delay doubles up to ${DEFAULT_RECHECK.backoff.max}. Set a limit to override both.`}</p>
         <div className="grid-2">
-          <Field label="Maximum retries" errors={at("retry", "max")}>
+          <Field {...setting("retry", "Maximum retries", "retry policy")} errors={at("retry", "max")}>
             <input className="input" type="number" min={0} max={MAX_RETRIES} value={s.retry?.max ?? ""} placeholder={String(def.defaults?.retry?.max ?? "Default")}
               onChange={(e) => set({ retry: e.target.value === "" ? undefined : { ...retry, max: Number(e.target.value) } }, "retry")} />
           </Field>
@@ -302,7 +325,7 @@ function WorkflowVariables({ def, update, diags }: { def: Def; update: Update; d
   }), `variables.${name}`);
 
   return (
-    <Section title="Variables" summary={Object.keys(variables).join(", ") || "None"}>
+    <Section title="Variables" defaultOpen={false} summary={Object.keys(variables).join(", ") || "None"}>
       <p className="muted pane-note">Fixed for every run. Use <code>{"${variables.name}"}</code> in any step prompt.</p>
       {Object.entries(variables).map(([name, value]) => (
         <div className="input-card" key={name}>
@@ -331,7 +354,7 @@ function WorkflowVariables({ def, update, diags }: { def: Def; update: Update; d
   );
 }
 
-function ScheduleSettings({ def, update, diags, scheduleToggle }: { def: Def; update: Update; diags: Diag[]; scheduleToggle?: ReactNode }) {
+function ScheduleSettings({ def, update, diags, scheduleToggle, schedulesEnabled }: { def: Def; update: Update; diags: Diag[]; scheduleToggle: ReactNode; schedulesEnabled: boolean }) {
   const sched = schedules(def);
   const tzs = useMemo(() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return []; } }, []);
 
@@ -339,7 +362,7 @@ function ScheduleSettings({ def, update, diags, scheduleToggle }: { def: Def; up
   const tIndex = (tid: string) => (def.triggers ?? []).findIndex((t) => t.id === tid);
 
   return (
-    <Section title="Schedules" summary={sched.length ? sched.map((t) => describeCron(t.cron)).join(", ") : "None"} defaultOpen={sched.length > 0} testid="schedules">
+    <Section title="Schedules" summary={sched.length ? `${schedulesEnabled ? "On" : "Off"} · ${sched.map(t => describeCron(t.cron)).join(", ")}` : "Manual"} defaultOpen={false} testid="schedules">
       {scheduleToggle}
       {sched.map((t) => {
         const i = tIndex(t.id);
@@ -389,7 +412,7 @@ function uniqueTriggerId(d: Def, base: string): string {
 }
 
 // ───────── workflow ─────────
-export function WorkflowPanel({ def, update, diags, globals, harnesses, scheduleToggle }: { def: Def; update: Update; diags: Diag[]; globals: Globals; harnesses: HarnessOption[]; scheduleToggle: ReactNode }) {
+export function WorkflowPanel({ def, update, diags, globals, harnesses, scheduleToggle, schedulesEnabled }: { def: Def; update: Update; diags: Diag[]; globals: Globals; harnesses: HarnessOption[]; scheduleToggle: ReactNode; schedulesEnabled: boolean }) {
   const setDefaults = (patch: Partial<NonNullable<Def["defaults"]>>, key: string) => update((d) => ({ ...d, defaults: { ...d.defaults, ...patch } }), `defaults.${key}`);
   const at = (...p: (string | number)[]) => diagsAt(diags, p);
   const trust = def.defaults?.trust ?? "trusted";
@@ -407,9 +430,8 @@ export function WorkflowPanel({ def, update, diags, globals, harnesses, schedule
           <FolderField inputId="wf-folder" value={def.defaults?.workingDirectory ?? ""} onChange={(v) => setDefaults({ workingDirectory: v || undefined }, "wd")} placeholder={globals.workingDirectory ?? "A fresh folder for each run"} />
         </Field>
       </Section>
-      <WorkflowVariables def={def} update={update} diags={diags} />
-      <ScheduleSettings def={def} update={update} diags={diags} scheduleToggle={scheduleToggle} />
-      <Section title="Defaults for every step" summary={[def.defaults?.harness && HARNESS_LABEL[def.defaults.harness], def.defaults?.timeout].filter(Boolean).join(" · ") || "From Settings"}>
+      <Section title="Step defaults" defaultOpen={false}
+        summary={[HARNESS_LABEL[def.defaults?.harness ?? globals.harness], trust === "ask" ? "Ask first" : "Skip approvals", def.defaults?.timeout ?? globals.timeout].join(" · ")}>
         <Field label="Agent" errors={at("defaults", "harness")}>
           <HarnessSelect value={def.defaults?.harness} onChange={(v) => setDefaults({ harness: v }, "harness")} inherit={`${HARNESS_LABEL[globals.harness] ?? globals.harness} (from Settings)`} options={harnesses} testid="wf-harness" />
         </Field>
@@ -424,6 +446,8 @@ export function WorkflowPanel({ def, update, diags, globals, harnesses, schedule
           <Field label="Stop if silent for" errors={at("defaults", "idleTimeout")}><DurationInput value={def.defaults?.idleTimeout} onChange={(v) => setDefaults({ idleTimeout: v }, "idle")} placeholder={`${globals.idleTimeout} · from Settings`} /></Field>
         </div>
       </Section>
+      <WorkflowVariables def={def} update={update} diags={diags} />
+      <ScheduleSettings def={def} update={update} diags={diags} scheduleToggle={scheduleToggle} schedulesEnabled={schedulesEnabled} />
     </>
   );
 }

@@ -42,21 +42,24 @@ export function EditorPage({ id }: { id: string }) {
   const defRef = useRef<Def | null>(def);
   // A new workflow counts as unsaved only once something was changed.
   const [saved, setSaved] = useState<{ json: string; revision?: string } | null>(isNew ? { json: JSON.stringify(cleanDef(blankWorkflow())) } : null);
-  const [selection, setSelectionState] = useState<Selection>(null);
+  const [selection, setSelectionState] = useState<Selection>({ kind: "workflow" });
   const [collapsed, setCollapsed] = useState(false);
-  const selRef = useRef<Selection>(null);
+  const selRef = useRef(selection);
   const [paneKey, setPaneKey] = useState(0);
   /** `rename` keeps the side pane mounted, so focus and typing carry on across a step ID change. */
   const setSelection = (sel: Selection, rename = false) => {
     const prev = selRef.current;
     selRef.current = sel;
     setSelectionState(sel);
-    if (!rename) setCollapsed(false);
-    if (!rename && JSON.stringify(prev) !== JSON.stringify(sel)) setPaneKey((k) => k + 1);
+    if (rename) return;
+    if (sel.kind !== "edge") setCollapsed(false);
+    const previousStep = prev.kind === "step" ? prev.id : null;
+    const nextStep = sel.kind === "step" ? sel.id : null;
+    if (previousStep !== nextStep) setPaneKey(k => k + 1);
   };
   // Steps added in this session take their ID from their name until the workflow is saved.
   const autoIds = useRef(new Set<string>());
-  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const selectedEdge = selection.kind === "edge" ? selection.id : null;
   const [validation, setValidation] = useState<{ draft: string; diagnostics: Diag[]; yaml?: string }>();
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -136,7 +139,7 @@ export function EditorPage({ id }: { id: string }) {
     return () => window.removeEventListener("beforeunload", f);
   }, [dirty]);
   // Drop a selection whose step no longer exists (after undo or delete).
-  useEffect(() => { if (selection?.kind === "step" && def && !def.steps[selection.id]) setSelection(null); }, [def, selection]);
+  useEffect(() => { if (selection.kind === "step" && def && !def.steps[selection.id]) setSelection({ kind: "workflow" }); }, [def, selection]);
 
   const addStep = (placement?: { after: string } | { copy: string } | { at: Pos }) => {
     const d = defRef.current;
@@ -169,10 +172,9 @@ export function EditorPage({ id }: { id: string }) {
     autoIds.current.add(sid);
     update(x => ({ ...x, steps: { ...x.steps, [sid]: step }, "x-oridag-layout": layout }));
     setSelection({ kind: "step", id: sid });
-    setSelectedEdge(null);
     if (!at) setTimeout(() => setFitSignal(k => k + 1), 60);
   };
-  const addFromSelection = () => addStep(selRef.current?.kind === "step" ? { after: selRef.current.id } : undefined);
+  const addFromSelection = () => addStep(selRef.current.kind === "step" ? { after: selRef.current.id } : undefined);
   const nameCommitted = (sid: string, name: string) => {
     const d = defRef.current;
     if (!d?.steps[sid] || !autoIds.current.has(sid)) return;
@@ -183,20 +185,19 @@ export function EditorPage({ id }: { id: string }) {
     update((x) => renameStep(x, sid, target));
     autoIds.current.delete(sid);
     autoIds.current.add(target);
-    if (selRef.current?.kind === "step" && selRef.current.id === sid) setSelection({ kind: "step", id: target }, true);
+    if (selRef.current.kind === "step" && selRef.current.id === sid) setSelection({ kind: "step", id: target }, true);
   };
   const deleteStep = (sid: string) => {
     const d = defRef.current;
     if (!d?.steps[sid]) return;
     update((x) => removeStep(x, sid));
-    if (selRef.current?.kind === "step" && selRef.current.id === sid) setSelection(null);
-    setSelectedEdge(null);
+    if (selectedEdge || (selRef.current.kind === "step" && selRef.current.id === sid)) setSelection({ kind: "workflow" });
     toast(`Deleted ${d.steps[sid].name || sid}. ${MOD}+Z to undo.`);
   };
   const deleteEdge = (eid: string) => {
     const [src, dst] = eid.split("->");
     update(d => setDependency(d, src, dst, false));
-    setSelectedEdge(null);
+    if (selectedEdge) setSelection({ kind: "workflow" });
   };
   const connect = (src: string, dst: string) => {
     const d = defRef.current;
@@ -262,7 +263,8 @@ export function EditorPage({ id }: { id: string }) {
       }
       if (e.key === "Escape") {
         if (menu) setMenu(null);
-        else { setSelection(null); setSelectedEdge(null); }
+        else if (selection.kind !== "workflow") setSelection({ kind: "workflow" });
+        else setCollapsed(true);
         return;
       }
       if (menu || e.altKey) return;
@@ -279,7 +281,7 @@ export function EditorPage({ id }: { id: string }) {
       if (mod || e.repeat) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedEdge) { e.preventDefault(); deleteEdge(selectedEdge); }
-        else if (selRef.current?.kind === "step") { e.preventDefault(); deleteStep(selRef.current.id); }
+        else if (selRef.current.kind === "step") { e.preventDefault(); deleteStep(selRef.current.id); }
       } else if (key === "n") { e.preventDefault(); addFromSelection(); }
       else if (e.key === "?") setMenu("keys");
       else if (key === "f") setFitSignal(n => n + 1);
@@ -307,8 +309,6 @@ export function EditorPage({ id }: { id: string }) {
 
   const context = typeof menu === "object" ? menu : null;
   const target = context?.target;
-  const paneTitle = selection?.kind === "step" ? (def.steps[selection.id]?.name || selection.id) : "Workflow settings";
-  const settingsOpen = selection?.kind === "workflow" && !collapsed;
   const describe = (d: Diag) => {
     const t = diagTarget(d, def);
     return t.kind === "step" ? (def.steps[t.id].name || t.id) : "Workflow";
@@ -339,8 +339,7 @@ export function EditorPage({ id }: { id: string }) {
             </div>
           )}
         </div>
-        <button className={`btn ghost ${settingsOpen ? "on" : ""}`} onClick={() => setSelection(settingsOpen ? null : { kind: "workflow" })} data-testid="workflow-settings"><Icon name="settings" size={15} /> Settings</button>
-        <InspectorToggle open={!!selection && !collapsed} onClick={() => selection ? setCollapsed(!collapsed) : setSelection({ kind: "workflow" })} />
+        <InspectorToggle open={!collapsed} onClick={() => setCollapsed(!collapsed)} />
         <div className="pop-anchor" onBlur={dismissPopover}>
           <button className="btn ghost icon" title="More" onClick={() => setMenu(menu === "more" ? null : "more")} data-testid="more"><Icon name="more" /></button>
           {menu === "more" && (
@@ -359,9 +358,9 @@ export function EditorPage({ id }: { id: string }) {
 
       <div className="wf-editor">
         <div className="canvas">
-          <FlowCanvas def={def} selection={selection} selectedEdge={selectedEdge} problemSteps={problemSteps}
+          <FlowCanvas def={def} selection={selection} problemSteps={problemSteps}
             defaultHarness={def.defaults?.harness ?? globals.harness} fitSignal={fitSignal}
-            onSelect={(s) => { setSelection(s); setSelectedEdge(null); setMenu(null); }} onSelectEdge={(e) => { setSelectedEdge(e); if (e) setSelection(null); }}
+            onSelect={s => { setSelection(s); setMenu(null); }}
             onConnect={connect} onContextMenu={setMenu} onAddFirst={() => addStep()}
             onLayout={(l) => update((x) => ({ ...x, "x-oridag-layout": l }))} />
           <div className="canvas-tools">
@@ -379,36 +378,39 @@ export function EditorPage({ id }: { id: string }) {
           {!selectedEdge && <div className="canvas-hint">Drag from a step's right edge to connect · <button className="link-btn" onClick={() => setMenu("keys")}>Shortcuts</button></div>}
         </div>
 
-        {selection && (
-          <Inspector view="editor" collapsed={collapsed} onCollapse={setCollapsed}>
-            <div className="side-pane-head">
-              <div style={{ minWidth: 0 }}>
-                {selection.kind === "step" && <div className="crumbs">Step</div>}
-                <h2 title={paneTitle}>{paneTitle}</h2>
-              </div>
-              <div className="spacer" />
-              <button className="btn ghost icon" onClick={() => setSelection(null)} aria-label="Close"><Icon name="x" /></button>
+        <Inspector view="editor" collapsed={collapsed} onCollapse={setCollapsed}>
+          <div className="side-pane-head">
+            <div style={{ minWidth: 0 }}>
+              {selection.kind === "step" ? (
+                <>
+                  <button className="link-btn workflow-back" onClick={() => setSelection({ kind: "workflow" })}>
+                    <Icon name="back" size={14} /> Workflow
+                  </button>
+                  <h2>{def.steps[selection.id]?.name || selection.id}</h2>
+                </>
+              ) : <h2>Workflow</h2>}
             </div>
-            <div className="side-pane-body">
-              {selection.kind === "step" && def.steps[selection.id] && (
-                <StepPanel decisionTimeout={settings?.defaults?.interventionTimeout} key={paneKey} id={selection.id} def={def} update={update} diags={problems} globals={globals} harnesses={harnesses}
-                  onDelete={() => deleteStep(selection.id)} onRenamed={(to) => { autoIds.current.delete(selection.id); setSelection({ kind: "step", id: to }, true); }}
-                  onNameCommit={(name) => nameCommitted(selection.id, name)} />
-              )}
-              {selection.kind === "workflow" && <WorkflowPanel def={def} update={update} diags={problems} globals={globals} harnesses={harnesses} scheduleToggle={scheduleToggle} />}
-            </div>
-          </Inspector>
-        )}
+            <div className="spacer" />
+            <button className="btn ghost icon" onClick={() => setCollapsed(true)} aria-label="Close inspector"><Icon name="x" /></button>
+          </div>
+          <div className="side-pane-body" key={paneKey}>
+            {selection.kind === "step" ? (
+              <StepPanel decisionTimeout={settings?.defaults?.interventionTimeout} id={selection.id} def={def} update={update} diags={problems} globals={globals} harnesses={harnesses}
+                onDelete={() => deleteStep(selection.id)} onRenamed={(to) => { autoIds.current.delete(selection.id); setSelection({ kind: "step", id: to }, true); }}
+                onNameCommit={(name) => nameCommitted(selection.id, name)} />
+            ) : <WorkflowPanel def={def} update={update} diags={problems} globals={globals} harnesses={harnesses} scheduleToggle={scheduleToggle} schedulesEnabled={savedHasSchedules && !!wf?.enabled} />}
+          </div>
+        </Inspector>
       </div>
 
       {context && target && (
         <CanvasMenu point={context.point} onClose={() => setMenu(null)}>
           {target.kind === "canvas" && <>
             <button role="menuitem" onClick={() => addStep({ at: target.position })}><Icon name="plus" size={14} /> Add step here</button>
-            <button role="menuitem" onClick={() => { setSelectedEdge(null); setSelection({ kind: "workflow" }); }}><Icon name="settings" size={14} /> Workflow settings</button>
+            <button role="menuitem" onClick={() => setSelection({ kind: "workflow" })}><Icon name="settings" size={14} /> Workflow settings</button>
           </>}
           {target.kind === "step" && <>
-            <button role="menuitem" onClick={() => { setSelectedEdge(null); setSelection({ kind: "step", id: target.id }); }}><Icon name="edit" size={14} /> Edit step</button>
+            <button role="menuitem" onClick={() => setSelection({ kind: "step", id: target.id })}><Icon name="edit" size={14} /> Edit step</button>
             <button role="menuitem" aria-keyshortcuts="N Shift+N" onClick={() => addStep({ after: target.id })}><Icon name="plus" size={14} /> Add step after <kbd aria-hidden>N</kbd></button>
             <button role="menuitem" onClick={() => addStep({ copy: target.id })}><Icon name="copy" size={14} /> Duplicate step</button>
             <div className="sep" role="separator" />

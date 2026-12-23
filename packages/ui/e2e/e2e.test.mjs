@@ -52,17 +52,20 @@ test("empty states render", async () => {
   await page.waitForSelector("text=Nothing needs you");
 });
 
-test("editor: canvas first, step settings in a side pane, no YAML", async () => {
+test("editor: workflow defaults beside the canvas, then step details on selection", async () => {
   await page.click("a.nav:has-text('Workflows')");
   await page.click("[data-testid=new-workflow]");
   await page.getByTestId("add-first-step").waitFor();
   assert.equal(await page.locator(".react-flow__node, .react-flow__edge").count(), 0);
   assert.equal(await page.locator("textarea[data-testid=yaml]").count(), 0);
-  assert.equal(await page.locator("[data-testid=side-pane]").count(), 0);
+  await page.getByTestId("wf-name").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Settings", exact: true }).count(), 0);
+  assert.match(await page.getByTestId("side-pane").innerText(), /Claude Code · Skip approvals · 60m/);
+  assert.match(await page.getByTestId("schedules").innerText(), /Manual/);
   assert.equal(await page.locator("text=does not exist").count(), 0);
-  // A project folder is optional, so nothing asks for one; the only problem is that there are no steps yet.
+  // An empty project folder is valid. Only the missing step needs attention.
   await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('1 to fix')");
-  assert.equal(await page.locator("text=project folder").count(), 0);
+  assert.equal(await page.getByTestId("wf-folder").inputValue(), "");
   assert.equal(await page.locator("[data-testid=save]").isDisabled(), true);
 
   // First step: click the placeholder, fill in the form.
@@ -92,14 +95,19 @@ test("editor: canvas first, step settings in a side pane, no YAML", async () => 
   assert.equal(await page.locator("[data-testid=deps] label", { hasText: "Decide" }).locator("input").isDisabled(), true);
 
   // Workflow variables are shared by every run.
-  await page.getByTestId("workflow-settings").click();
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  await page.getByRole("button", { name: /Variables/ }).click();
   await page.getByTestId("add-variable").click();
   await page.getByTestId("variable-name-variable").fill("topic");
   await page.getByTestId("variable-name-variable").press("Enter");
   await page.getByTestId("variable-value-topic").fill("ENG-123");
   assert.equal(await page.getByText("Run inputs", { exact: true }).count(), 0);
-  await page.getByTestId("schedules").getByRole("button", { name: /Schedules/ }).click();
+  const schedules = page.getByTestId("schedules").getByRole("button", { name: /Schedules/ });
+  await schedules.click();
   await page.getByTestId("add-schedule").click();
+  await schedules.click();
+  assert.match(await schedules.innerText(), /Off · Weekdays at 09:00/);
+  await schedules.click();
   await page.getByText("Remove schedule").click();
 
   await page.click(".node[data-step=research]");
@@ -109,16 +117,17 @@ test("editor: canvas first, step settings in a side pane, no YAML", async () => 
   await page.getByRole("button", { name: "variables.topic" }).click();
   assert.equal(await prompt.inputValue(), instructions + "${variables.topic}");
 
-  await page.getByTestId("workflow-settings").click();
+  await page.locator(".react-flow__pane").click({ position: { x: 50, y: 175 } });
   await page.fill("[data-testid=wf-name]", "Research");
   await page.fill("[data-testid=wf-folder]", project + "-missing");
   await page.waitForSelector(".field-warn:has-text('does not exist')"); // a real typo is flagged on the field
   await page.fill("[data-testid=wf-folder]", project);
+  await page.getByRole("button", { name: /Step defaults/ }).click();
   await page.selectOption("[data-testid=wf-harness]", "fake");
   await page.waitForSelector("[data-testid=validity][data-uptodate='1']:has-text('Ready')");
 
   // Undo and redo with the keyboard (focus off the form).
-  await page.click(".react-flow__pane");
+  await page.locator(".react-flow__pane").click({ position: { x: 50, y: 175 } });
   await page.waitForSelector(".node[data-step=research] .n-meta:has-text('Test harness')");
   await page.keyboard.press("Control+z");
   await page.waitForSelector(".node[data-step=research] .n-meta:has-text('Claude Code')");
@@ -162,7 +171,7 @@ test("export and import YAML from the menus", async () => {
   await page.setInputFiles("[data-testid=import-file]", { name: "copy.yaml", mimeType: "text/yaml", buffer: Buffer.from(text.replace(/name: Research/, "name: Imported copy")) });
   await page.waitForSelector(".title-input[value='Imported copy']");
   await page.waitForSelector(".node[data-step=decide]");
-  assert.equal(await page.locator("[data-testid=side-pane]").count(), 0);
+  assert.equal(await page.getByTestId("wf-name").inputValue(), "Imported copy");
   await page.click("[data-testid=more]");
   await page.click(".popover button:has-text('Delete workflow')");
   await page.waitForSelector("text=Research");
@@ -687,6 +696,47 @@ async function dragDivider(dx, dy = 0) {
   await page.mouse.up();
 }
 
+test("steps inherit workflow changes and reset individual overrides", async () => {
+  const { workflow } = d.engine.createWorkflow({ definition: {
+    apiVersion: "oridag.dev/v1alpha1", kind: "Workflow", metadata: { name: "Inheritance" },
+    defaults: { harness: "fake", timeout: "25m", trust: "ask" },
+    steps: { build: { prompt: "Build it", timeout: "10m", model: "custom" } },
+  } });
+  await page.goto(`${ui.url.split("?")[0]}#/workflows/${workflow.id}`);
+  const panel = page.getByTestId("side-pane");
+  const step = page.locator(".node[data-step=build]");
+  const limits = page.getByTestId("exec");
+  await panel.getByText("Test harness · Ask first · 25m").waitFor();
+  await step.click();
+  await limits.getByText("Test harness · From workflow · Ask first · 10m limit").click();
+  await limits.getByRole("button", { name: "Reset Time limit to inherited value" }).click();
+  await limits.getByPlaceholder("25m").waitFor();
+  await limits.getByRole("button", { name: "Skip approvals" }).click();
+  await limits.getByRole("button", { name: "Reset Tool permissions to inherited value" }).click();
+  assert.equal(await limits.locator(".seg .on").innerText(), "Ask first");
+  await page.keyboard.press("Control+z");
+  assert.equal(await limits.locator(".seg .on").innerText(), "Skip approvals");
+  await page.keyboard.press("Control+Shift+z");
+  assert.equal(await limits.locator(".seg .on").innerText(), "Ask first");
+  await panel.getByRole("button", { name: "Close inspector" }).click();
+  assert.ok(await panel.isHidden());
+  await step.click();
+  await limits.getByPlaceholder("25m").waitFor();
+  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: /Step defaults/ }).click();
+  await panel.locator('input[value="25m"]').fill("40m");
+  await page.keyboard.press("Escape");
+  assert.ok(await panel.isHidden());
+  await step.click();
+  await limits.getByRole("button", { name: /Agent and limits/ }).click();
+  await limits.getByPlaceholder("40m").waitFor();
+  await page.getByTestId("save").click();
+  await page.waitForSelector("text=revision 2");
+  const saved = d.engine.getWorkflow(workflow.id).definition;
+  assert.equal(saved.defaults.timeout, "40m");
+  assert.deepEqual(saved.steps.build, { prompt: "Build it", model: "custom" });
+});
+
 test("the editor shares a width across steps and settings and restores it after collapse and reload", async () => {
   const { workflow } = d.engine.createWorkflow({ yaml: YAML("Inspector sizing") });
   await page.goto(`${ui.url.split("?")[0]}#/workflows/${workflow.id}`);
@@ -702,7 +752,7 @@ test("the editor shares a width across steps and settings and restores it after 
   await step.click();
   assert.equal((await panel.boundingBox()).width, 500);
   await page.reload();
-  await page.getByTestId("workflow-settings").click();
+  await page.getByTestId("wf-name").waitFor();
   assert.equal((await panel.boundingBox()).width, 500);
   await page.getByRole("separator").dblclick();
   assert.ok(await panel.isHidden());
