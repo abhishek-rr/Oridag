@@ -1,7 +1,7 @@
 // Original rounded outline icons: one 24-unit grid, consistent stroke and optical weight.
 // These paths are intentionally local so themes can change them without a library dependency.
 const paths: Record<string, string> = {
-  runs: "M5.5 4.5h13A2 2 0 0 1 20.5 6.5v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2Z M8 8l4 2.5L8 13V8Zm6 2.5h3M8 16h9",
+  runs: "M5 6h.5M10 6h9.5M5 12h.5M10 12h9.5M5 18h.5M10 18h6.5",
   workflows: "M4.5 9h4A1.5 1.5 0 0 0 10 7.5v-3A1.5 1.5 0 0 0 8.5 3h-4A1.5 1.5 0 0 0 3 4.5v3A1.5 1.5 0 0 0 4.5 9ZM15.5 9h4A1.5 1.5 0 0 0 21 7.5v-3A1.5 1.5 0 0 0 19.5 3h-4A1.5 1.5 0 0 0 14 4.5v3A1.5 1.5 0 0 0 15.5 9Z M10 21h4a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 0 14 15h-4a1.5 1.5 0 0 0-1.5 1.5v3A1.5 1.5 0 0 0 10 21ZM6.5 9v2a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2V9M12 13v2",
   inbox: "M4 12l3-6a2 2 0 0 1 1.8-1h6.4A2 2 0 0 1 17 6l3 6v6a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18v-6Zm0 0h4.5l1 2a1.5 1.5 0 0 0 1.3.8h2.4a1.5 1.5 0 0 0 1.3-.8l1-2H20",
   settings: "M3.5 6h5m4 0h8M3.5 12h10m4 0h3M3.5 18h3m4 0h10M12.5 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm5 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-7 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
