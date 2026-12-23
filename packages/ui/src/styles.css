@@ -57,13 +57,16 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 23px; font-weight: 650; font-size: 17px; letter-spacing: -0.02em; }
 .brand-mark { width: 24px; height: 24px; display: grid; place-items: center; flex: none; }
 .logo { display: block; }
-.nav { display: flex; align-items: center; gap: calc(var(--space) + 2px); padding: 9px 11px; border-radius: 9px; color: var(--text-2); font-weight: 500; transition: background .12s, color .12s; }
+.nav, .daemon-status { display: flex; align-items: center; gap: calc(var(--space) + 2px); padding-inline: 11px; }
+.nav { padding-block: 9px; border-radius: 9px; color: var(--text-2); font-weight: 500; transition: background .12s, color .12s; }
 .nav:hover { background: var(--gray-soft); color: var(--text); }
 .nav.active { background: var(--gray-soft); color: var(--text); font-weight: 600; }
 .nav .badge { margin-left: auto; }
-.sidebar-foot { margin-top: auto; padding: 10px; font-size: 12px; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
-.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
-.live-dot.off { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+.sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+.daemon-status { padding-block: 5px; font-size: 12px; color: var(--text-3); }
+.live-dot { width: 19px; height: 19px; flex: none; display: grid; place-items: center; }
+.live-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.live-dot.off::before { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
 .main { overflow: auto; min-width: 0; display: flex; flex-direction: column; }
 /* A page is a column centred in the space beside the sidebar. Its width depends on what it holds:
    tables get room for their columns (the default), forms and reading pages (.narrow) a comfortable line length. */
@@ -369,11 +372,10 @@ kbd { font: 11.5px var(--mono); min-width: 74px; text-align: center; padding: 3p
 @media (max-width: 1000px) {
   .run-body { flex-direction: column; gap: calc(var(--space) / 4); padding: var(--space); }
   .app { grid-template-columns: 64px minmax(0, 1fr); }
-  .nav { justify-content: center; }
+  .nav, .daemon-status { justify-content: center; }
   .brand { justify-content: center; padding-inline: 0; }
   /* Hide the labels visually, not from assistive technology. Keep the connection dot visible. */
-  .nav > span, .brand > span:not(.brand-mark), .sidebar-foot > span:last-child { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-  .sidebar-foot { justify-content: center; }
+  .nav > span, .brand > span:not(.brand-mark), .daemon-status > span:last-child { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
   .mac-desktop .app { grid-template-columns: max(64px, env(titlebar-area-x, 0px)) minmax(0, 1fr); }
 }
 .import-errors div { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }

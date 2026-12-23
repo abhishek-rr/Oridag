@@ -86,10 +86,31 @@ test('neutral Run Detail style: real success, intervention and blocked states in
       console.log(mode,JSON.stringify(ratios));
       assert.ok([...ratios.secondary,ratios.primary,...ratios.status].every(x=>x>=4.5),'Text contrast '+mode);
       assert.ok(ratios.edge>=3,'Graph edge contrast '+mode);
-      // Collapsed navigation must preserve accessible link names.
-      await page.setViewportSize({width:980,height:800});
-      for(const name of ['Runs','Workflows','Inbox','Settings']) {
-        assert.equal(await page.getByRole('link',{name:new RegExp('^'+name)}).count(),1,name+' accessible at compact width');
+      // Settings and the connection indicator share the footer at either sidebar width.
+      for (const width of [1440, 980]) {
+        await page.setViewportSize({width,height:900});
+        const sidebar=page.getByRole('navigation');
+        const settings=sidebar.getByRole('link',{name:'Settings',exact:true});
+        const inbox=sidebar.getByRole('link',{name:/^Inbox/});
+        const daemonStatus=sidebar.getByText('Daemon running',{exact:true});
+        const statusRow=sidebar.locator('.daemon-status');
+        await daemonStatus.waitFor({state:'attached'});
+        const [side,settingsRow,inboxRow,status,icon,dot]=await Promise.all([
+          sidebar.boundingBox(), settings.boundingBox(), inbox.boundingBox(), statusRow.boundingBox(),
+          settings.locator('svg').boundingBox(), statusRow.locator('.live-dot').boundingBox()
+        ]);
+        assert.ok(settingsRow.y > inboxRow.y+inboxRow.height+80,'Settings sits apart from the main links');
+        assert.ok(status.y >= settingsRow.y+settingsRow.height && status.y-settingsRow.y-settingsRow.height < 12,'Status sits just below Settings');
+        assert.ok(side.y+side.height-status.y-status.height < 32,'Status stays near the bottom');
+        assert.ok(Math.abs(icon.x+icon.width/2-dot.x-dot.width/2)<1,'Icon and status dot share a center');
+        if (width === 1440) {
+          const label=await settings.getByText('Settings',{exact:true}).boundingBox();
+          const statusLabel=await daemonStatus.boundingBox();
+          assert.ok(Math.abs(label.x-statusLabel.x)<1,'Settings and daemon labels align');
+        }
+        for(const name of ['Runs','Workflows','Inbox','Settings']) {
+          assert.equal(await sidebar.getByRole('link',{name:new RegExp('^'+name)}).count(),1,name+' remains accessible');
+        }
       }
       await page.setViewportSize({width:1440,height:900});
     }

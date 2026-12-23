@@ -38,8 +38,13 @@ export function App() {
         {nav("runs", "runs", "Runs")}
         {nav("workflows", "workflows", "Workflows")}
         {nav("inbox", "inbox", "Inbox", inbox?.filter(i => i.kind !== "waiting").length)}
-        {nav("settings", "settings", "Settings", undefined, needSignIn ? "A harness isn't signed in" : undefined)}
-        <div className="sidebar-foot" title={connected ? "Connected to the Oridag daemon" : "Not connected"}><span className={`live-dot ${connected ? "" : "off"}`} /><span>{connected ? "Daemon running" : "Reconnecting…"}</span></div>
+        <div className="sidebar-foot">
+          {nav("settings", "settings", "Settings", undefined, needSignIn ? "A harness isn't signed in" : undefined)}
+          <div className="daemon-status" title={connected ? "Connected to the Oridag daemon" : "Not connected"}>
+            <span className={`live-dot ${connected ? "" : "off"}`} aria-hidden="true" />
+            <span>{connected ? "Daemon running" : "Reconnecting…"}</span>
+          </div>
+        </div>
       </nav>
       <main className="main">{page}</main>
       <Toasts />
