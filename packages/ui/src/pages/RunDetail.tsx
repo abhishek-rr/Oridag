@@ -162,11 +162,11 @@ function StepInspector({ run, step, onChanged, onClose }: { run: RunView; step: 
   const act = async (verb: string) => { try { await post(`/v1/runs/${run.id}/steps/${step.stepId}/${verb}`); onChanged(); } catch (e) { toastError(e); } };
   return (
     <>
-      <div style={{ padding: "14px 18px 0", display: "flex", alignItems: "center", gap: 10 }}>
+      <div className="inspector-head">
         <Link to={`runs/${run.id}`} className="btn ghost icon" title="Back to run details"><Icon name="back" /></Link>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: 15 }}>{step.name}</div>
-          <div className="muted" style={{ fontSize: 12.5 }}>{HARNESS_LABEL[step.harness] ?? step.harness} · {step.attemptCount} attempt{step.attemptCount === 1 ? "" : "s"}</div>
+          <div className="inspector-title">{step.name}</div>
+          <div className="inspector-subtitle">{HARNESS_LABEL[step.harness] ?? step.harness} · {step.attemptCount} attempt{step.attemptCount === 1 ? "" : "s"}</div>
         </div>
         {canRetry && <button className="btn sm" onClick={() => act("retry")}><Icon name="retry" size={14} /> Retry</button>}
         {canHold && <button className="btn sm" onClick={() => act(step.held ? "release" : "hold")}>{step.held ? "Release" : "Hold"}</button>}

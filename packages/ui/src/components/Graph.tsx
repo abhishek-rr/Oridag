@@ -71,7 +71,7 @@ function Inner({ steps, selected, onSelect, layout, onLayout, editable }: GraphP
       nodeOrigin={NODE_ORIGIN} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1.25 }} minZoom={0.3} maxZoom={1.6} proOptions={{ hideAttribution: true }}
       nodesConnectable={false} elementsSelectable={false}
     >
-      <Background gap={20} size={1} color="var(--line)" />
+      <Background gap={20} size={1} color="var(--graph-dot)" />
       <Controls showInteractive={false} position="bottom-left" />
     </ReactFlow>
   );

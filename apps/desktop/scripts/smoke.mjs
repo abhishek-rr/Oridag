@@ -44,11 +44,23 @@ try {
   if (process.platform === "darwin") {
     const win = await app.browserWindow(page);
     assert.equal(await win.evaluate(w => w.getContentBounds().y - w.getBounds().y), 0);
-    const controls = await page.evaluate(() => navigator.windowControlsOverlay.getTitlebarAreaRect().x);
-    assert.ok(controls > 0 && (await page.locator(".brand-mark").boundingBox()).x >= controls);
+    const controls = await page.evaluate(() => navigator.windowControlsOverlay.getTitlebarAreaRect().toJSON());
+    const brand = await page.locator(".brand-mark").boundingBox();
+    assert.ok(controls.x > 0 && controls.height > 0 && brand.y >= controls.y + controls.height, "Logo must sit below native traffic lights");
     assert.equal(await page.locator(".page-head").evaluate(el => getComputedStyle(el).appRegion), "drag");
     assert.equal(await page.locator(".page-head button").first().evaluate(el => getComputedStyle(el).appRegion), "no-drag");
   }
+  await page.getByRole("link", { name: /^Settings/ }).click();
+  const appearance = page.getByRole("group", { name: "Color theme" });
+  await appearance.getByRole("button", { name: "Dark" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  await page.reload();
+  assert.equal(await appearance.getByRole("button", { name: "Dark" }).getAttribute("aria-pressed"), "true");
+  await appearance.getByRole("button", { name: "Light" }).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+  await appearance.getByRole("button", { name: "System" }).click();
+  await page.getByRole("link", { name: "Runs", exact: true }).click();
+  await page.getByRole("heading", { name: "Runs", exact: true }).waitFor();
   const { pid } = await client.get("/v1/health");
   assert.equal(await page.evaluate(async () => (await (await fetch("/v1/health")).json()).pid), pid);
   assert.equal(await page.evaluate(async () => (await fetch("/%FF")).status), 400);
