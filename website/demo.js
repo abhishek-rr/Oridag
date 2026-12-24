@@ -15,17 +15,23 @@ const icons = {
   "moon": "M20 14.6A8.2 8.2 0 0 1 9.4 4a8.3 8.3 0 1 0 10.6 10.6Z",
   "file": "M7 3.5h7l4.5 4.5v11A1.5 1.5 0 0 1 17 20.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5ZM14 3.5V8h4.5M9 13h6m-6 3h4"
 };
-const themeMode = document.querySelector('#theme-mode');
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+let appearance = 'system';
+function syncThemeControls() {
+  const effective = appearance === 'system' ? (systemTheme.matches ? 'dark' : 'light') : appearance;
+  document.querySelectorAll('[data-site-theme]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.siteTheme === effective)));
+  document.querySelectorAll('[data-appearance]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearance === appearance)));
+}
 function applyTheme(value) {
-  if (!['system','light','dark'].includes(value)) value = 'system';
-  themeMode.value = value;
-  if (value === 'system') delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = value;
-  try { localStorage.setItem('oridag-site-theme', value); } catch {}
-  document.querySelectorAll('[data-appearance]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearance === value)));
+  appearance = ['system','light','dark'].includes(value) ? value : 'system';
+  if (appearance === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = appearance;
+  try { localStorage.setItem('oridag-site-theme', appearance); } catch {}
+  syncThemeControls();
 }
 try { applyTheme(localStorage.getItem('oridag-site-theme') || 'system'); } catch { applyTheme('system'); }
-themeMode.addEventListener('change', () => applyTheme(themeMode.value));
+systemTheme.addEventListener('change', syncThemeControls);
+document.querySelectorAll('[data-site-theme]').forEach(button => button.addEventListener('click', () => applyTheme(button.dataset.siteTheme)));
 
 const demo = document.querySelector('#workflow-demo');
 if (demo) {
@@ -97,7 +103,7 @@ if (demo) {
     return '<div class="demo-toolbar"><div><small>Workflows · revision 1</small><strong>Checklist review</strong></div><button class="small" data-action="run-workflow" '+(running||states.review==='blocked'?'disabled':'')+'>'+icon('play')+' Run</button></div><div class="demo-body">'+graph(true)+'<aside class="demo-inspector workflow-panel" aria-label="Workflow inspector">'+panel+'</aside></div>';
   }
   function settingsPage() {
-    return '<div class="demo-page"><h3>Settings</h3><h4>Appearance</h4><div class="demo-card"><strong>Color theme</strong><p>Use your system appearance or choose a theme.</p><div class="demo-seg" role="group" aria-label="Preview color theme">'+[['system','monitor'],['light','sun'],['dark','moon']].map(([value,symbol])=>'<button data-appearance="'+value+'" aria-pressed="'+(themeMode.value===value)+'">'+icon(symbol)+value[0].toUpperCase()+value.slice(1)+'</button>').join('')+'</div></div><h4>Harnesses</h4><div class="demo-card"><strong>Claude Code</strong><p>Existing sign-in · sample configuration</p></div><p class="transcript-meta">Only appearance changes in this simulation.</p></div>';
+    return '<div class="demo-page"><h3>Settings</h3><h4>Appearance</h4><div class="demo-card"><strong>Color theme</strong><p>Use your system appearance or choose a theme.</p><div class="demo-seg" role="group" aria-label="Preview color theme">'+[['system','monitor'],['light','sun'],['dark','moon']].map(([value,symbol])=>'<button data-appearance="'+value+'" aria-pressed="'+(appearance===value)+'">'+icon(symbol)+value[0].toUpperCase()+value.slice(1)+'</button>').join('')+'</div></div><h4>Harnesses</h4><div class="demo-card"><strong>Claude Code</strong><p>Existing sign-in · sample configuration</p></div><p class="transcript-meta">Only appearance changes in this simulation.</p></div>';
   }
   function render() {
     app.innerHTML='<aside class="demo-side" aria-label="Oridag preview navigation"><div class="demo-brand"><img src="./assets/oridag.svg" alt="">Oridag</div>'+nav('runs','Runs')+nav('workflows','Workflows')+nav('inbox','Inbox')+'<div class="demo-side-foot">'+nav('settings','Settings')+'<div class="daemon-status"><span class="daemon-dot"></span><span>Daemon running</span></div></div></aside><div class="demo-main">'+(view==='runs'?runPage():view==='runs-list'?runList():view==='workflows'?workflowPage():view==='workflows-list'?workflowList():view==='settings'?settingsPage():'<div class="demo-page"><h3>Inbox</h3><p>Approvals, questions and scheduled checks</p>'+requestCard()+'</div>')+'</div>';

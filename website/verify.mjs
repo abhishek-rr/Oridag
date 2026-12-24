@@ -38,6 +38,22 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true,entry.path+' overflow');
   }
   await page.goto(url);
+  const lightTheme = page.getByRole('button',{name:'Light theme',exact:true});
+  const darkTheme = page.getByRole('button',{name:'Dark theme',exact:true});
+  assert.equal(await page.locator('html').getAttribute('data-theme'),null,'System is the initial default');
+  assert.equal(await lightTheme.getAttribute('aria-pressed'),'true');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.waitForFunction(() => document.querySelector('[data-site-theme=dark]').getAttribute('aria-pressed') === 'true');
+  assert.equal(await page.locator('html').getAttribute('data-theme'),null);
+  await lightTheme.click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  await darkTheme.click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  await page.goto(url+'docs/');
+  assert.equal(await darkTheme.getAttribute('aria-pressed'),'true');
+  await page.goto(url);
+  assert.equal(await page.locator('nav a').last().textContent(),'GitHub ↗');
+  assert.match(await page.locator('footer').getByRole('link',{name:'Feedback',exact:true}).getAttribute('href'),/\/Oridag\/issues$/i);
   const demo = page.locator('#workflow-demo');
   const status = () => demo.locator('#overall-status .status-text').textContent();
   const scenario = async state => page.waitForFunction(state => document.querySelector('#overall-status')?.dataset.status === state, state);
@@ -92,7 +108,7 @@ try {
   await demo.locator('[data-view=settings]').click();
   await demo.getByRole('button',{name:'Dark',exact:true}).click();
   assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
-  assert.equal(await page.locator('#theme-mode').inputValue(),'dark');
+  assert.equal(await darkTheme.getAttribute('aria-pressed'),'true');
   await page.reload();
   assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
   if (process.env.SCREENSHOT_DIR) {
@@ -106,7 +122,16 @@ try {
     await demo.screenshot({path:join(process.env.SCREENSHOT_DIR,'approval.png')});
     await demo.locator('#reset-demo').click();
   }
-  await page.locator('#theme-mode').selectOption('light');
+  await lightTheme.click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  await demo.locator('[data-view=settings]').click();
+  assert.equal(await demo.getByRole('button',{name:'Light',exact:true}).getAttribute('aria-pressed'),'true');
+  await demo.getByRole('button',{name:'System',exact:true}).click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),null);
+  assert.equal(await darkTheme.getAttribute('aria-pressed'),'true');
+  await lightTheme.click();
+  await demo.locator('[data-view=runs]').click();
+  await demo.locator('[data-action=open-run]').click();
   if (process.env.SCREENSHOT_DIR) await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'light.png'),fullPage:false});
   await page.setViewportSize({width:390,height:844});
   for (const entry of pages) {
