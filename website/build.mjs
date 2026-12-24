@@ -18,7 +18,7 @@ function pageHtml(page) {
   const url = path => prefix + path;
   const links = nav.map(([name,path]) => '<a href="' + url(path) + '"' + (page.path === path ? ' aria-current="page"' : '') + '>' + name + '</a>').join('');
   const brand = '<a class="brand" href="' + url('') + '"><img src="' + url('assets/oridag.svg') + '" alt="">Oridag</a>';
-  const jsonLd = page.home ? '<script type="application/ld+json">' + JSON.stringify({'@context':'https://schema.org','@type':'SoftwareApplication',name:'Oridag',url:site.href,applicationCategory:'DeveloperApplication',operatingSystem:'macOS, Linux',description:page.description,license:repo+'/blob/main/LICENSE'}) + '</script>' : '';
+  const jsonLd = page.home ? '<script type="application/ld+json">' + JSON.stringify({'@context':'https://schema.org','@graph':[{'@type':'WebSite',name:'Oridag',url:site.href},{'@type':'SoftwareApplication',name:'Oridag',url:site.href,applicationCategory:'DeveloperApplication',operatingSystem:'macOS, Linux',description:page.description,license:repo+'/blob/main/LICENSE'}]}) + '</script>' : '';
   const body = page.body.replaceAll('@/',prefix);
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
