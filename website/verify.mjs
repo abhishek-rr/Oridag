@@ -33,6 +33,18 @@ try {
     assert.ok(await page.locator('meta[name="description"]').getAttribute('content'));
     const canonical = await page.locator('link[rel="canonical"]').getAttribute('href');
     assert.equal(canonical, new URL(entry.path, 'https://oridag.com/').href);
+    const favicon = page.locator('link[rel="icon"]');
+    assert.equal(await favicon.count(),1);
+    const faviconUrl = await favicon.evaluate(link => link.href);
+    assert.equal(faviconUrl,url+'favicon.png');
+    assert.equal(await favicon.getAttribute('sizes'),'96x96');
+    const faviconResponse = await page.request.get(faviconUrl);
+    assert.ok(faviconResponse.ok());
+    assert.match(faviconResponse.headers()['content-type'],/^image\/png/);
+    const faviconBytes = await faviconResponse.body();
+    assert.equal(faviconBytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.equal(faviconBytes.readUInt32BE(16),96);
+    assert.equal(faviconBytes.readUInt32BE(20),96);
     const internal = await page.locator('a[href]').evaluateAll(links => links.map(a=>a.href).filter(h=>h.startsWith(location.origin)));
     for (const link of new Set(internal)) assert.ok((await page.request.get(link.split('#')[0])).ok(), link);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true,entry.path+' overflow');
