@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+        os: [macos-26, macos-26-intel, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -84,8 +84,8 @@ jobs:
           chmod +x release/*.AppImage
           release/*.AppImage --appimage-extract > /dev/null
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/deb"
-          xvfb-run -a node scripts/smoke.mjs "$PWD/squashfs-root/oridag"
-          xvfb-run -a node scripts/smoke.mjs "$RUNNER_TEMP/deb/opt/Oridag/oridag"
+          dbus-run-session -- xvfb-run -a node scripts/smoke.mjs "$PWD/squashfs-root/oridag"
+          dbus-run-session -- xvfb-run -a node scripts/smoke.mjs "$RUNNER_TEMP/deb/opt/Oridag/oridag"
       - uses: actions/upload-artifact@v4
         with:
           name: oridag-${{ runner.os }}-${{ runner.arch }}

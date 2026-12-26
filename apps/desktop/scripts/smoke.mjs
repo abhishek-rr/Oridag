@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,6 +22,22 @@ delete env.ELECTRON_RUN_AS_NODE;
 const command = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args, "--json"], { env, timeout: 20000, encoding: "utf8" }));
 let app;
 const errors = [];
+
+// On Linux a child can keep a stdio pipe open after the Electron process
+// exits. Wait for the process before restarting, then drain Playwright's
+// close handlers once the detached daemon has stopped.
+const closing = [];
+async function closeWindow() {
+  if (!app) return;
+  const child = app.process();
+  assert.equal(child.exitCode, null, "Desktop quit before the test requested it");
+  const exited = once(child, "exit");
+  closing.push(app.close());
+  app = undefined;
+  const [code, signal] = await exited;
+  console.log("Desktop process exited", code, signal);
+  assert.equal(code, 0);
+}
 
 async function open() {
   console.log("Launching", executablePath);
@@ -134,8 +151,7 @@ steps:
   await page.getByRole("button", { name: "Open run folder" }).waitFor({ state: "hidden" });
   assert.deepEqual(await app.evaluate(() => globalThis.openedFolders), [folder]);
   console.log("Task, artifacts and desktop actions verified. Restarting the app.");
-  await app.close();
-  app = undefined;
+  await closeWindow();
   assert.equal((await client.get("/v1/health")).pid, pid);
   const reopened = await open();
   await reopened.getByText("Desktop smoke", { exact: true }).click();
@@ -181,9 +197,10 @@ steps:
   throw error;
 } finally {
   console.log("Closing the app and disposable daemon");
-  await app?.close().catch(() => {});
+  await closeWindow().catch(error => { console.error(error); process.exitCode = 1; });
   await client.post("/v1/shutdown").catch(() => {});
   for (let i = 0; i < 100 && existsSync(socket); i++) await delay(100);
-  if (!existsSync(socket)) rmSync(home, { recursive: true, force: true });
+  await Promise.all(closing);
+  if (!existsSync(socket)) rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   else console.warn("Check the disposable daemon in", home);
 }
