@@ -22,11 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            platform: --mac
-          - os: ubuntu-22.04
-            platform: --linux
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -56,10 +52,38 @@ jobs:
             export CSC_IDENTITY_AUTO_DISCOVERY=false
             extra="-c.mac.identity=-"
           fi
-          pnpm exec electron-builder --config electron-builder.yml --publish never ${{ matrix.platform }} $extra
+          # Explicit targets build only the native architecture of this runner.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            pnpm exec electron-builder --config electron-builder.yml --publish never --mac dmg zip $extra
+          else
+            pnpm exec electron-builder --config electron-builder.yml --publish never --linux AppImage deb
+          fi
+      - name: Test the DMG and ZIP
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: |
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount" release/*.dmg
+          trap 'hdiutil detach "$RUNNER_TEMP/mount"' EXIT
+          ditto "$RUNNER_TEMP/mount/Oridag.app" "$RUNNER_TEMP/dmg/Oridag.app"
+          ditto -x -k release/*.zip "$RUNNER_TEMP/zip"
+          for format in dmg zip; do
+            app="$RUNNER_TEMP/$format/Oridag.app"
+            codesign --verify --deep --strict "$app"
+            node scripts/smoke.mjs "$app/Contents/MacOS/Oridag"
+          done
+      - name: Test the AppImage and Debian package
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: |
+          chmod +x release/*.AppImage
+          release/*.AppImage --appimage-extract > /dev/null
+          dpkg-deb -x release/*.deb "$RUNNER_TEMP/deb"
+          xvfb-run -a node scripts/smoke.mjs "$PWD/squashfs-root/oridag"
+          xvfb-run -a node scripts/smoke.mjs "$RUNNER_TEMP/deb/opt/Oridag/oridag"
       - uses: actions/upload-artifact@v4
         with:
-          name: oridag-${{ runner.os }}
+          name: oridag-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
           path: |
             apps/desktop/release/*.dmg

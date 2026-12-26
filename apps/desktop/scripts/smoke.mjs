@@ -10,6 +10,7 @@ import electron from "electron";
 import { _electron } from "playwright";
 import { OridagClient } from "@oridag/daemon/client";
 
+const packagedExecutable = process.argv[2];
 const staged = fileURLToPath(new URL("../build/app", import.meta.url));
 const cli = fileURLToPath(new URL("../../../packages/cli/dist/main.js", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "ode-"));
@@ -22,7 +23,10 @@ let app;
 const errors = [];
 
 async function open() {
-  app = await _electron.launch({ executablePath: electron, args: [`--user-data-dir=${join(home, "profile")}`, staged], env, timeout: 20000 });
+  const args = [`--user-data-dir=${join(home, "profile")}`];
+  if (!packagedExecutable) args.push(staged);
+  app = await _electron.launch({ executablePath: packagedExecutable || electron, args, env, timeout: 20000 });
+  if (packagedExecutable) assert.ok(await app.evaluate(({ app }) => app.isPackaged));
   const page = await app.firstWindow({ timeout: 20000 });
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => {
