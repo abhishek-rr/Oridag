@@ -39,6 +39,9 @@ export class OridagClient {
       const r = request({
         socketPath: this.socket, path, method, agent: retries ? undefined : false,
         headers: {
+          // On macOS, Node 22 can close a Unix socket before a large write
+          // finishes with Connection: close. agent: false still prevents reuse.
+          ...(!retries && data ? { connection: "keep-alive" } : {}),
           ...headers,
           ...(data ? { "content-type": "application/json", "content-length": length } : {}),
           ...(waitForContinue ? { expect: "100-continue" } : {}),
