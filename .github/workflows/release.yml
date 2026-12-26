@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+        os: [macos-26, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +49,8 @@ jobs:
           extra=""
           if [ "$RUNNER_OS" = "macOS" ] && [ -z "$CSC_LINK" ]; then
             echo "::warning::No signing certificate in secrets; the macOS app is ad-hoc signed and not notarized."
+            # An empty CSC_LINK is interpreted as a path to the working directory.
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             export CSC_IDENTITY_AUTO_DISCOVERY=false
             extra="-c.mac.identity=-"
           fi
@@ -61,6 +63,7 @@ jobs:
       - name: Test the DMG and ZIP
         if: runner.os == 'macOS'
         working-directory: apps/desktop
+        timeout-minutes: 4
         run: |
           mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/dmg"
           hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount" release/*.dmg
@@ -75,7 +78,9 @@ jobs:
       - name: Test the AppImage and Debian package
         if: runner.os == 'Linux'
         working-directory: apps/desktop
+        timeout-minutes: 4
         run: |
+          export DEBUG=pw:browser
           chmod +x release/*.AppImage
           release/*.AppImage --appimage-extract > /dev/null
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/deb"

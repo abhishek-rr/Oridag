@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import electron from "electron";
 import { _electron } from "playwright";
 import { OridagClient } from "@oridag/daemon/client";
 
 const packagedExecutable = process.argv[2];
+const executablePath = packagedExecutable || (await import("electron")).default;
 const staged = fileURLToPath(new URL("../build/app", import.meta.url));
 const cli = fileURLToPath(new URL("../../../packages/cli/dist/main.js", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "ode-"));
@@ -23,9 +23,10 @@ let app;
 const errors = [];
 
 async function open() {
+  console.log("Launching", executablePath);
   const args = [`--user-data-dir=${join(home, "profile")}`];
   if (!packagedExecutable) args.push(staged);
-  app = await _electron.launch({ executablePath: packagedExecutable || electron, args, env, timeout: 20000 });
+  app = await _electron.launch({ executablePath, args, env, timeout: 20000 });
   if (packagedExecutable) assert.ok(await app.evaluate(({ app }) => app.isPackaged));
   const page = await app.firstWindow({ timeout: 20000 });
   page.on("pageerror", error => errors.push(error.message));
@@ -45,6 +46,7 @@ async function open() {
 
 try {
   const page = await open();
+  console.log("Runs page loaded in a hidden window");
   if (process.platform === "darwin") {
     const win = await app.browserWindow(page);
     assert.equal(await win.evaluate(w => w.getContentBounds().y - w.getBounds().y), 0);
@@ -131,6 +133,7 @@ steps:
   await page.getByRole("button", { name: "Open run folder" }).click();
   await page.getByRole("button", { name: "Open run folder" }).waitFor({ state: "hidden" });
   assert.deepEqual(await app.evaluate(() => globalThis.openedFolders), [folder]);
+  console.log("Task, artifacts and desktop actions verified. Restarting the app.");
   await app.close();
   app = undefined;
   assert.equal((await client.get("/v1/health")).pid, pid);
@@ -177,6 +180,7 @@ steps:
   if (existsSync(log)) console.error(readFileSync(log, "utf8").slice(-1500));
   throw error;
 } finally {
+  console.log("Closing the app and disposable daemon");
   await app?.close().catch(() => {});
   await client.post("/v1/shutdown").catch(() => {});
   for (let i = 0; i < 100 && existsSync(socket); i++) await delay(100);
