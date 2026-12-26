@@ -2,14 +2,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import electron from "electron";
 import { _electron } from "playwright";
 import { OridagClient } from "@oridag/daemon/client";
 
+const packagedExecutable = process.argv[2];
+const executablePath = packagedExecutable || (await import("electron")).default;
 const staged = fileURLToPath(new URL("../build/app", import.meta.url));
 const cli = fileURLToPath(new URL("../../../packages/cli/dist/main.js", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "ode-"));
@@ -21,8 +23,28 @@ const command = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...
 let app;
 const errors = [];
 
+// On Linux a child can keep a stdio pipe open after the Electron process
+// exits. Wait for the process before restarting, then drain Playwright's
+// close handlers once the detached daemon has stopped.
+const closing = [];
+async function closeWindow() {
+  if (!app) return;
+  const child = app.process();
+  assert.equal(child.exitCode, null, "Desktop quit before the test requested it");
+  const exited = once(child, "exit");
+  closing.push(app.close());
+  app = undefined;
+  const [code, signal] = await exited;
+  console.log("Desktop process exited", code, signal);
+  assert.equal(code, 0);
+}
+
 async function open() {
-  app = await _electron.launch({ executablePath: electron, args: [`--user-data-dir=${join(home, "profile")}`, staged], env, timeout: 20000 });
+  console.log("Launching", executablePath);
+  const args = [`--user-data-dir=${join(home, "profile")}`];
+  if (!packagedExecutable) args.push(staged);
+  app = await _electron.launch({ executablePath, args, env, timeout: 20000 });
+  if (packagedExecutable) assert.ok(await app.evaluate(({ app }) => app.isPackaged));
   const page = await app.firstWindow({ timeout: 20000 });
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => {
@@ -41,6 +63,7 @@ async function open() {
 
 try {
   const page = await open();
+  console.log("Runs page loaded in a hidden window");
   if (process.platform === "darwin") {
     const win = await app.browserWindow(page);
     assert.equal(await win.evaluate(w => w.getContentBounds().y - w.getBounds().y), 0);
@@ -127,8 +150,8 @@ steps:
   await page.getByRole("button", { name: "Open run folder" }).click();
   await page.getByRole("button", { name: "Open run folder" }).waitFor({ state: "hidden" });
   assert.deepEqual(await app.evaluate(() => globalThis.openedFolders), [folder]);
-  await app.close();
-  app = undefined;
+  console.log("Task, artifacts and desktop actions verified. Restarting the app.");
+  await closeWindow();
   assert.equal((await client.get("/v1/health")).pid, pid);
   const reopened = await open();
   await reopened.getByText("Desktop smoke", { exact: true }).click();
@@ -173,9 +196,11 @@ steps:
   if (existsSync(log)) console.error(readFileSync(log, "utf8").slice(-1500));
   throw error;
 } finally {
-  await app?.close().catch(() => {});
+  console.log("Closing the app and disposable daemon");
+  await closeWindow().catch(error => { console.error(error); process.exitCode = 1; });
   await client.post("/v1/shutdown").catch(() => {});
   for (let i = 0; i < 100 && existsSync(socket); i++) await delay(100);
-  if (!existsSync(socket)) rmSync(home, { recursive: true, force: true });
+  await Promise.all(closing);
+  if (!existsSync(socket)) rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   else console.warn("Check the disposable daemon in", home);
 }
